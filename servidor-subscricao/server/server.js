@@ -412,6 +412,47 @@ async function revokeUserSessions(userId) {
 }
 
 // ---------------------------------------------------------------------------
+// Rate limiting de login (v3.9) — bloqueia tentativas excessivas de login.
+// 5 falhas em 15 minutos a partir do mesmo IP ou para a mesma conta →
+// bloqueio de 15 minutos (429 {error:"too_many_attempts"}). Só contam as
+// falhas de credenciais (401); subscrição expirada ou dispositivo diferente
+// não contam (a palavra-passe estava certa). Em memória: chega para uma
+// instância; um reinício do servidor limpa os contadores.
+// ---------------------------------------------------------------------------
+const LOGIN_MAX_ATTEMPTS = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_BLOCK_MS = 15 * 60 * 1000;
+const loginAttempts = new Map(); // chave -> {count, firstAt, blockedUntil}
+function clientIp(req) {
+  const fwd = req.headers && req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd) return fwd.split(',')[0].trim();
+  return (req.socket && req.socket.remoteAddress) || 'unknown';
+}
+function loginBlocked(key) {
+  const e = loginAttempts.get(key);
+  if (!e) return 0;
+  const now = Date.now();
+  if (e.blockedUntil && now < e.blockedUntil) return Math.ceil((e.blockedUntil - now) / 1000);
+  if (now - e.firstAt > LOGIN_WINDOW_MS) { loginAttempts.delete(key); return 0; }
+  return 0;
+}
+function loginFailed(key) {
+  const now = Date.now();
+  let e = loginAttempts.get(key);
+  if (!e || now - e.firstAt > LOGIN_WINDOW_MS) e = { count: 0, firstAt: now, blockedUntil: 0 };
+  e.count += 1;
+  if (e.count >= LOGIN_MAX_ATTEMPTS) e.blockedUntil = now + LOGIN_BLOCK_MS;
+  loginAttempts.set(key, e);
+}
+function loginSucceeded(key) { loginAttempts.delete(key); }
+function checkLoginRateLimit(req, username) {
+  const ipKey = 'ip:' + clientIp(req);
+  const userKey = 'user:' + (username || '').toLowerCase();
+  const retryAfter = Math.max(loginBlocked(ipKey), loginBlocked(userKey));
+  return { blocked: retryAfter > 0, retryAfter, ipKey, userKey };
+}
+
+// ---------------------------------------------------------------------------
 // Utilitários HTTP
 // ---------------------------------------------------------------------------
 function daysLeft(expiresAt) {
@@ -593,10 +634,18 @@ async function handleApi(req, res, pathname) {
   if (req.method === 'POST' && pathname === '/api/admin/login') {
     const username = (body.username || '').toString().trim().toLowerCase();
     const password = (body.password || '').toString();
+    const rl = checkLoginRateLimit(req, username);
+    if (rl.blocked) {
+      return sendJson(res, 429, { error: 'too_many_attempts', retryAfter: rl.retryAfter });
+    }
     const admin = (await loadAdmins()).find((a) => a.username.toLowerCase() === username);
     if (!admin || !verifyPassword(password, admin.passwordHash)) {
+      loginFailed(rl.ipKey);
+      loginFailed(rl.userKey);
       return sendJson(res, 401, { error: 'invalid' });
     }
+    loginSucceeded(rl.ipKey);
+    loginSucceeded(rl.userKey);
     const token = await createSession('admin', admin.username, null);
     return sendJson(res, 200, { token });
   }
@@ -878,9 +927,15 @@ async function handleApi(req, res, pathname) {
     const username = (body.username || '').toString().trim().toLowerCase();
     const password = (body.password || '').toString();
     const deviceId = body.deviceId != null ? body.deviceId.toString() : null;
+    const rl = checkLoginRateLimit(req, username);
+    if (rl.blocked) {
+      return sendJson(res, 429, { error: 'too_many_attempts', retryAfter: rl.retryAfter });
+    }
     const users = await loadUsers();
     const user = users.find((u) => u.username.toLowerCase() === username);
     if (!user || !verifyPassword(password, user.passwordHash) || user.status === 'disabled') {
+      loginFailed(rl.ipKey);
+      loginFailed(rl.userKey);
       return sendJson(res, 401, { error: 'invalid' });
     }
     if (new Date(user.expiresAt).getTime() <= Date.now()) {
@@ -894,6 +949,8 @@ async function handleApi(req, res, pathname) {
       user.deviceId = deviceId; // vincular o dispositivo no primeiro login
       await saveUsers(users);
     }
+    loginSucceeded(rl.ipKey);
+    loginSucceeded(rl.userKey);
     const token = await createSession('user', user.username, user.id);
     return sendJson(res, 200, {
       token,
