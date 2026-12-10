@@ -43,14 +43,32 @@ const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // sessões válidas por 7 dias
 // ---------------------------------------------------------------------------
 
 // Variáveis de ambiente do Firebase (ver README.md).
+// A forma mais fiável de entregar a chave privada ao servidor é um
+// ficheiro (ex.: ficheiro secreto do Render): o ficheiro é copiado
+// byte a byte, sem colar texto longo num campo — colar já corrompeu
+// a chave duas vezes. Se FIREBASE_KEY_FILE estiver definido, lê o
+// JSON da conta de serviço desse ficheiro (project_id, client_email,
+// private_key); as variáveis individuais servem de reserva/fallback.
+let FB_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || '').trim();
+let FB_CLIENT_EMAIL = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+let FB_PRIVATE_KEY_RAW = (process.env.FIREBASE_PRIVATE_KEY || '');
+const FB_KEY_FILE = (process.env.FIREBASE_KEY_FILE || '').trim();
+if (FB_KEY_FILE) {
+  try {
+    const keyJson = JSON.parse(fs.readFileSync(FB_KEY_FILE, 'utf8'));
+    if (keyJson.project_id) FB_PROJECT_ID = String(keyJson.project_id).trim();
+    if (keyJson.client_email) FB_CLIENT_EMAIL = String(keyJson.client_email).trim();
+    if (keyJson.private_key) FB_PRIVATE_KEY_RAW = String(keyJson.private_key);
+  } catch (e) {
+    console.error('Não foi possível ler o ficheiro da chave Firebase: ' + (e && e.message ? e.message : e));
+  }
+}
 const FB_DB_URL = (process.env.FIREBASE_DB_URL || '').trim().replace(/\/+$/, '');
-const FB_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || '').trim();
-const FB_CLIENT_EMAIL = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
 // A chave privada chega normalmente com as quebras de linha escapadas (\n).
 // Normaliza: remove \r (fim de linha Windows), converte \n literais em
 // quebras reais e remove espaços em branco no início/fim — qualquer um
 // destes faria a assinatura JWT falhar.
-const FB_PRIVATE_KEY = (process.env.FIREBASE_PRIVATE_KEY || '')
+const FB_PRIVATE_KEY = FB_PRIVATE_KEY_RAW
   .replace(/\r/g, '')
   .replace(/\\n/g, '\n')
   .trim();
