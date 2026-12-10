@@ -293,6 +293,7 @@ function publicSource(s) {
     port: s.port != null ? s.port : null,
     username: s.username || '',
     url: s.url || '',
+    epgUrl: s.epgUrl || '',
     enabled: s.enabled !== false,
     hasPassword: !!(s.password && s.password.length > 0),
     createdAt: s.createdAt,
@@ -316,6 +317,7 @@ function normalizeSourceInput(body) {
     username: (body.username || '').toString().trim(),
     password: body.password != null ? body.password.toString() : '',
     url: (body.url || '').toString().trim(),
+    epgUrl: (body.epgUrl || '').toString().trim(),
     enabled: body.enabled === undefined ? undefined : body.enabled === true || body.enabled === 'true',
   };
 }
@@ -426,7 +428,20 @@ function publicUser(u) {
     deviceId: u.deviceId,
     createdAt: u.createdAt,
     notes: u.notes || '',
+    // Fontes atribuídas: null = todas as fontes ativas; array = só essas
+    // (array vazio = nenhuma fonte).
+    sourceIds: Array.isArray(u.sourceIds) ? u.sourceIds : null,
   };
+}
+
+// Normaliza uma lista de IDs de fontes vinda do painel: só IDs de fontes
+// que existem são aceites. null/ausente = todas as fontes.
+async function normalizeSourceIds(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (!Array.isArray(raw)) return { error: 'invalid_source_ids' };
+  const all = await loadSources();
+  const valid = new Set(all.map((s) => String(s.id)));
+  return raw.map((id) => String(id)).filter((id) => valid.has(id));
 }
 
 function sendJson(res, status, obj) {
@@ -616,6 +631,8 @@ async function handleApi(req, res, pathname) {
     if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
       return sendJson(res, 400, { error: 'username_exists' });
     }
+    const sourceIds = await normalizeSourceIds(body.sourceIds);
+    if (sourceIds && sourceIds.error) return sendJson(res, 400, { error: sourceIds.error });
     const now = new Date();
     const user = {
       id: newId(),
@@ -626,6 +643,7 @@ async function handleApi(req, res, pathname) {
       deviceId: null,
       createdAt: now.toISOString(),
       notes,
+      sourceIds,
     };
     users.push(user);
     await saveUsers(users);
@@ -671,6 +689,24 @@ async function handleApi(req, res, pathname) {
     }
   }
 
+  // POST /api/admin/users/:id/sources — atribuir fontes a um subscritor.
+  // body: { sourceIds: null | string[] } — null = todas as fontes ativas;
+  // array (mesmo vazio) = só essas fontes. IDs inexistentes são ignorados.
+  // A atribuição aplica-se no próximo login/sincronização da app.
+  const userSources = pathname.match(/^\/api\/admin\/users\/([^/]+)\/sources$/);
+  if (req.method === 'POST' && userSources) {
+    if (!(await requireAdmin())) return;
+    const id = userSources[1];
+    const users = await loadUsers();
+    const user = users.find((u) => u.id === id);
+    if (!user) return sendJson(res, 404, { error: 'not_found' });
+    const sourceIds = await normalizeSourceIds(body.sourceIds);
+    if (sourceIds && sourceIds.error) return sendJson(res, 400, { error: sourceIds.error });
+    user.sourceIds = sourceIds;
+    await saveUsers(users);
+    return sendJson(res, 200, publicUser(user));
+  }
+
   // DELETE /api/admin/users/:id
   const userDelete = pathname.match(/^\/api\/admin\/users\/([^/]+)$/);
   if (req.method === 'DELETE' && userDelete) {
@@ -712,6 +748,7 @@ async function handleApi(req, res, pathname) {
       username: input.type === 'xtream' ? input.username : '',
       password: input.type === 'xtream' ? input.password : '',
       url: input.type === 'm3u' ? input.url : '',
+      epgUrl: input.type === 'm3u' ? input.epgUrl : '',
       enabled: input.enabled !== undefined ? input.enabled : true,
       createdAt: now,
     };
@@ -739,6 +776,7 @@ async function handleApi(req, res, pathname) {
       port: input.port != null ? input.port : source.port,
       username: input.username || source.username,
       url: input.url || source.url,
+      epgUrl: input.epgUrl || source.epgUrl,
       password: input.password,
       enabled: input.enabled,
     };
@@ -754,6 +792,7 @@ async function handleApi(req, res, pathname) {
       source.port = merged.port != null ? merged.port : 80;
       source.username = merged.username;
       source.url = '';
+      source.epgUrl = '';
       if (input.password) source.password = input.password; // vazia = manter
     } else {
       source.host = '';
@@ -761,6 +800,7 @@ async function handleApi(req, res, pathname) {
       source.username = '';
       source.password = '';
       source.url = merged.url;
+      source.epgUrl = merged.epgUrl || '';
     }
     if (input.enabled !== undefined) source.enabled = input.enabled;
     await saveSources(sources);
@@ -887,9 +927,15 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true });
   }
 
-  // GET /api/sources — fontes IPTV ativas para a app (só com sessão válida).
+  // GET /api/sources — fontes IPTV para a app (só com sessão válida).
   // A app precisa das credenciais para construir os endereços dos canais.
   // Sem sessão de subscritor válida e dentro do prazo, nada é servido.
+  // Se o subscritor tem fontes atribuídas (sourceIds), recebe só essas;
+  // sem atribuição, recebe todas as ativas. A resposta é um objeto
+  // {sources, restricted}: restricted=true significa que a lista é a
+  // atribuição do utilizador e a app deve usá-la tal como está, mesmo
+  // vazia (sem voltar às fontes embutidas). Versões antigas da app
+  // esperavam um array e mantêm as fontes embutidas com esta resposta.
   if (req.method === 'GET' && pathname === '/api/sources') {
     const s = await getSession(req);
     if (!s || s.type !== 'user') return sendJson(res, 401, { error: 'invalid' });
@@ -899,17 +945,25 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 401, { error: 'expired' });
     }
     const enabled = (await loadSources()).filter((src) => src.enabled !== false);
-    return sendJson(res, 200, enabled.map((src) => ({
-      id: src.id,
-      name: src.name,
-      type: src.type,
-      host: src.host || '',
-      port: src.port != null ? src.port : null,
-      username: src.username || '',
-      password: src.password || '',
-      url: src.url || '',
-      enabled: true,
-    })));
+    const restricted = Array.isArray(user.sourceIds);
+    const list = restricted
+      ? enabled.filter((src) => user.sourceIds.map(String).includes(String(src.id)))
+      : enabled;
+    return sendJson(res, 200, {
+      sources: list.map((src) => ({
+        id: src.id,
+        name: src.name,
+        type: src.type,
+        host: src.host || '',
+        port: src.port != null ? src.port : null,
+        username: src.username || '',
+        password: src.password || '',
+        url: src.url || '',
+        epgUrl: src.epgUrl || '',
+        enabled: true,
+      })),
+      restricted,
+    });
   }
 
   return sendJson(res, 404, { error: 'not_found' });
