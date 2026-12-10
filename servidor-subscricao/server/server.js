@@ -40,6 +40,59 @@ function loadUsers() { return readJson(USERS_FILE, []); }
 function saveUsers(users) { writeJson(USERS_FILE, users); }
 function loadAdmins() { return readJson(ADMINS_FILE, []); }
 function saveAdmins(admins) { writeJson(ADMINS_FILE, admins); }
+const SOURCES_FILE = DATA_DIR + '/sources.json';
+function loadSources() { return readJson(SOURCES_FILE, []); }
+function saveSources(sources) { writeJson(SOURCES_FILE, sources); }
+
+// Vista pública de uma fonte (para o painel de admin): nunca inclui a palavra-passe.
+function publicSource(s) {
+  return {
+    id: s.id,
+    name: s.name,
+    type: s.type,
+    host: s.host || '',
+    port: s.port != null ? s.port : null,
+    username: s.username || '',
+    url: s.url || '',
+    enabled: s.enabled !== false,
+    hasPassword: !!(s.password && s.password.length > 0),
+    createdAt: s.createdAt,
+  };
+}
+
+// Normaliza os campos de uma fonte vinda do painel (strings aparadas).
+function normalizeSourceInput(body) {
+  const type = (body.type || '').toString().trim().toLowerCase();
+  const portRaw = body.port;
+  let port = null;
+  if (portRaw !== undefined && portRaw !== null && String(portRaw).trim() !== '') {
+    const n = parseInt(portRaw, 10);
+    if (Number.isFinite(n)) port = n;
+  }
+  return {
+    name: (body.name || '').toString().trim(),
+    type,
+    host: (body.host || '').toString().trim(),
+    port,
+    username: (body.username || '').toString().trim(),
+    password: body.password != null ? body.password.toString() : '',
+    url: (body.url || '').toString().trim(),
+    enabled: body.enabled === undefined ? undefined : body.enabled === true || body.enabled === 'true',
+  };
+}
+
+// Valida uma fonte normalizada. Devolve null se válida, ou o código de erro.
+function validateSource(input) {
+  if (!input.name) return 'name_required';
+  if (input.type !== 'xtream' && input.type !== 'm3u') return 'invalid_type';
+  if (input.type === 'xtream') {
+    if (!input.host) return 'host_required';
+    if (input.port != null && (input.port < 1 || input.port > 65535)) return 'invalid_port';
+    if (!input.username) return 'username_required';
+  }
+  if (input.type === 'm3u' && !input.url) return 'url_required';
+  return null;
+}
 
 // ---------------------------------------------------------------------------
 // Palavras-passe: scrypt + salt por utilizador. Nunca se guarda texto simples.
@@ -362,6 +415,115 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true });
   }
 
+  // ---- Fontes IPTV (geridas pela administradora) ----
+
+  // GET /api/admin/sources — lista as fontes SEM as palavras-passe
+  if (req.method === 'GET' && pathname === '/api/admin/sources') {
+    if (!requireAdmin()) return;
+    return sendJson(res, 200, loadSources().map(publicSource));
+  }
+
+  // POST /api/admin/sources — criar uma fonte
+  if (req.method === 'POST' && pathname === '/api/admin/sources') {
+    if (!requireAdmin()) return;
+    const input = normalizeSourceInput(body);
+    const err = validateSource(input);
+    if (err) return sendJson(res, 400, { error: err });
+    if (input.type === 'xtream' && !input.password) {
+      return sendJson(res, 400, { error: 'password_required' });
+    }
+    const now = new Date().toISOString();
+    const source = {
+      id: newId(),
+      name: input.name,
+      type: input.type,
+      host: input.type === 'xtream' ? input.host : '',
+      port: input.type === 'xtream' ? (input.port != null ? input.port : 80) : null,
+      username: input.type === 'xtream' ? input.username : '',
+      password: input.type === 'xtream' ? input.password : '',
+      url: input.type === 'm3u' ? input.url : '',
+      enabled: input.enabled !== undefined ? input.enabled : true,
+      createdAt: now,
+    };
+    const sources = loadSources();
+    sources.push(source);
+    saveSources(sources);
+    return sendJson(res, 201, publicSource(source));
+  }
+
+  // POST /api/admin/sources/:id — atualizar uma fonte
+  // (palavra-passe vazia ou ausente mantém a palavra-passe guardada)
+  const sourceUpdate = pathname.match(/^\/api\/admin\/sources\/([^/]+)$/);
+  if (req.method === 'POST' && sourceUpdate) {
+    if (!requireAdmin()) return;
+    const id = sourceUpdate[1];
+    const sources = loadSources();
+    const source = sources.find((s) => s.id === id);
+    if (!source) return sendJson(res, 404, { error: 'not_found' });
+    const input = normalizeSourceInput(body);
+    // A validação usa os valores guardados para os campos não enviados.
+    const merged = {
+      name: input.name || source.name,
+      type: input.type || source.type,
+      host: input.host || source.host,
+      port: input.port != null ? input.port : source.port,
+      username: input.username || source.username,
+      url: input.url || source.url,
+      password: input.password,
+      enabled: input.enabled,
+    };
+    const err = validateSource(merged);
+    if (err) return sendJson(res, 400, { error: err });
+    if (merged.type === 'xtream' && !input.password && !source.password) {
+      return sendJson(res, 400, { error: 'password_required' });
+    }
+    source.name = merged.name;
+    source.type = merged.type;
+    if (merged.type === 'xtream') {
+      source.host = merged.host;
+      source.port = merged.port != null ? merged.port : 80;
+      source.username = merged.username;
+      source.url = '';
+      if (input.password) source.password = input.password; // vazia = manter
+    } else {
+      source.host = '';
+      source.port = null;
+      source.username = '';
+      source.password = '';
+      source.url = merged.url;
+    }
+    if (input.enabled !== undefined) source.enabled = input.enabled;
+    saveSources(sources);
+    return sendJson(res, 200, publicSource(source));
+  }
+
+  // POST /api/admin/sources/:id/enable | /disable — ativar/desativar uma fonte
+  const sourceToggle = pathname.match(/^\/api\/admin\/sources\/([^/]+)\/(enable|disable)$/);
+  if (req.method === 'POST' && sourceToggle) {
+    if (!requireAdmin()) return;
+    const id = sourceToggle[1];
+    const action = sourceToggle[2];
+    const sources = loadSources();
+    const source = sources.find((s) => s.id === id);
+    if (!source) return sendJson(res, 404, { error: 'not_found' });
+    source.enabled = action === 'enable';
+    saveSources(sources);
+    return sendJson(res, 200, publicSource(source));
+  }
+
+  // DELETE /api/admin/sources/:id
+  const sourceDelete = pathname.match(/^\/api\/admin\/sources\/([^/]+)$/);
+  if (req.method === 'DELETE' && sourceDelete) {
+    if (!requireAdmin()) return;
+    const id = sourceDelete[1];
+    const sources = loadSources();
+    const idx = sources.findIndex((s) => s.id === id);
+    if (idx === -1) return sendJson(res, 404, { error: 'not_found' });
+    sources.splice(idx, 1);
+    saveSources(sources);
+    return sendJson(res, 200, { ok: true });
+  }
+
   // POST /api/login — login do subscritor (liga o deviceId no primeiro login)
   if (req.method === 'POST' && pathname === '/api/login') {
     const username = (body.username || '').toString().trim().toLowerCase();
@@ -406,6 +568,31 @@ async function handleApi(req, res, pathname) {
       expiresAt: user.expiresAt,
       daysLeft: daysLeft(user.expiresAt),
     });
+  }
+
+  // GET /api/sources — fontes IPTV ativas para a app (só com sessão válida).
+  // A app precisa das credenciais para construir os endereços dos canais.
+  // Sem sessão de subscritor válida e dentro do prazo, nada é servido.
+  if (req.method === 'GET' && pathname === '/api/sources') {
+    const s = getSession(req);
+    if (!s || s.type !== 'user') return sendJson(res, 401, { error: 'invalid' });
+    const user = loadUsers().find((u) => u.id === s.userId);
+    if (!user || user.status === 'disabled') return sendJson(res, 401, { error: 'invalid' });
+    if (new Date(user.expiresAt).getTime() <= Date.now()) {
+      return sendJson(res, 401, { error: 'expired' });
+    }
+    const enabled = loadSources().filter((src) => src.enabled !== false);
+    return sendJson(res, 200, enabled.map((src) => ({
+      id: src.id,
+      name: src.name,
+      type: src.type,
+      host: src.host || '',
+      port: src.port != null ? src.port : null,
+      username: src.username || '',
+      password: src.password || '',
+      url: src.url || '',
+      enabled: true,
+    })));
   }
 
   return sendJson(res, 404, { error: 'not_found' });
