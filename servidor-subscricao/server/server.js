@@ -52,17 +52,29 @@ const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // sessões válidas por 7 dias
 let FB_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || '').trim();
 let FB_CLIENT_EMAIL = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
 let FB_PRIVATE_KEY_RAW = (process.env.FIREBASE_PRIVATE_KEY || '');
-const FB_KEY_FILE = (process.env.FIREBASE_KEY_FILE || '').trim();
-if (FB_KEY_FILE) {
+// A chave pode vir de três sítios, por esta ordem: (1) ficheiro indicado
+// por FIREBASE_KEY_FILE (ex.: ficheiro secreto do Render); (2) ficheiro
+// firebase-key.json junto ao server.js (no repositório privado — é a
+// forma que evita colar a chave, porque colar já a corrompeu);
+// (3) variáveis de ambiente individuais. O ficheiro é lido byte a byte.
+const FB_KEY_CANDIDATES = [];
+if ((process.env.FIREBASE_KEY_FILE || '').trim()) FB_KEY_CANDIDATES.push((process.env.FIREBASE_KEY_FILE || '').trim());
+FB_KEY_CANDIDATES.push(__dirname + '/firebase-key.json');
+let keyFileUsed = null;
+for (const candidate of FB_KEY_CANDIDATES) {
   try {
-    const keyJson = JSON.parse(fs.readFileSync(FB_KEY_FILE, 'utf8'));
+    if (!fs.existsSync(candidate)) continue;
+    const keyJson = JSON.parse(fs.readFileSync(candidate, 'utf8'));
     if (keyJson.project_id) FB_PROJECT_ID = String(keyJson.project_id).trim();
     if (keyJson.client_email) FB_CLIENT_EMAIL = String(keyJson.client_email).trim();
     if (keyJson.private_key) FB_PRIVATE_KEY_RAW = String(keyJson.private_key);
+    keyFileUsed = candidate;
+    break;
   } catch (e) {
-    console.error('Não foi possível ler o ficheiro da chave Firebase: ' + (e && e.message ? e.message : e));
+    console.error('Não foi possível ler o ficheiro da chave Firebase (' + candidate + '): ' + (e && e.message ? e.message : e));
   }
 }
+if (keyFileUsed) console.log('Chave Firebase lida de ficheiro: ' + keyFileUsed);
 const FB_DB_URL = (process.env.FIREBASE_DB_URL || '').trim().replace(/\/+$/, '');
 // A chave privada chega normalmente com as quebras de linha escapadas (\n).
 // Normaliza: remove \r (fim de linha Windows), converte \n literais em
@@ -123,7 +135,10 @@ async function firebaseAccessToken() {
   const header = { alg: 'RS256', typ: 'JWT' };
   const claims = {
     iss: FB_CLIENT_EMAIL,
-    scope: 'https://www.googleapis.com/auth/firebase.database',
+    // O scope userinfo.email é obrigatório: sem ele o token não traz o
+    // email da conta de serviço e o Realtime Database rejeita-o com 401
+    // «Unauthorized request», mesmo com o scope firebase.database.
+    scope: 'https://www.googleapis.com/auth/firebase.database https://www.googleapis.com/auth/userinfo.email',
     aud: FB_TOKEN_URL,
     exp: now + 3600,
     iat: now,
