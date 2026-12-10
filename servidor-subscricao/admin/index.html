@@ -267,6 +267,9 @@
         </select>
         <label for="newNotes">Notas (opcional)</label>
         <textarea id="newNotes" placeholder="Ex.: referência do pagamento M-Pesa / e-Mola"></textarea>
+        <label>Fontes atribuídas</label>
+        <div id="newUserSources" style="display:flex;flex-direction:column;gap:6px;margin:4px 0 2px"><span class="hint" style="margin:0">A carregar fontes…</span></div>
+        <p class="hint" style="margin-top:4px">Todas marcadas = o subscritor recebe todas as fontes. Desmarca as que ele não deve receber.</p>
         <button class="btn-block" type="submit" id="createBtn">Criar subscrição</button>
       </form>
     </div>
@@ -298,6 +301,8 @@
         <div id="srcM3uFields" class="hidden">
           <label for="srcUrl">Endereço da lista (URL)</label>
           <input id="srcUrl" type="url" autocomplete="off" placeholder="https://exemplo.test/lista.m3u">
+          <label for="srcEpg">Guia de programação — EPG (opcional)</label>
+          <input id="srcEpg" type="url" autocomplete="off" placeholder="https://exemplo.test/epg">
         </div>
         <button class="btn-block" type="submit" id="srcSubmitBtn">Guardar fonte</button>
         <button class="btn-ghost btn-block hidden" type="button" id="srcCancelEdit" style="margin-top:10px">Cancelar edição</button>
@@ -625,6 +630,7 @@ function renderUsers() {
       + 'Dias restantes: <b class="' + daysClass(u) + '">' + esc(daysText(u)) + '</b><br>'
       + 'Expira em: <b>' + esc(fmtDate(u.expiresAt)) + '</b><br>'
       + 'Aparelho: <b>' + esc(device) + '</b><br>'
+      + 'Fontes: <b>' + esc(sourceNamesFor(u)) + '</b><br>'
       + 'Criado em: <b>' + esc(fmtDate(u.createdAt)) + '</b>'
       + '</div>'
       + (u.notes ? '<div class="notes">“' + esc(u.notes) + '”</div>' : "")
@@ -634,8 +640,15 @@ function renderUsers() {
           ? '<button type="button" class="btn-small" data-action="enable">Ativar</button>'
           : '<button type="button" class="btn-small btn-warn" data-action="disable">Desativar</button>')
       + '<button type="button" class="btn-small" data-action="password">Alterar senha</button>'
+      + '<button type="button" class="btn-small" data-action="sources">Fontes</button>'
       + '<button type="button" class="btn-small btn-danger" data-action="delete">Apagar</button>'
-      + '</div></div>';
+      + '</div>'
+      + '<div class="src-editor hidden" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">'
+      + '<div class="src-editor-box"></div>'
+      + '<div class="actions" style="margin-top:10px">'
+      + '<button type="button" class="btn-small btn-green" data-action="save-sources">Guardar fontes</button>'
+      + '<button type="button" class="btn-small" data-action="cancel-sources">Cancelar</button>'
+      + '</div></div></div>';
   });
 
   $("userList").innerHTML = html;
@@ -679,6 +692,32 @@ $("userList").addEventListener("click", function (e) {
         return null;
       }
     });
+  } else if (action === "sources") {
+    var editor = card.querySelector(".src-editor");
+    var box = card.querySelector(".src-editor-box");
+    if (editor && box) {
+      var isHidden = editor.classList.contains("hidden");
+      document.querySelectorAll(".src-editor").forEach(function (el) { el.classList.add("hidden"); });
+      if (isHidden) {
+        box.innerHTML = sourceCheckboxesHtml(Array.isArray(user.sourceIds) ? user.sourceIds : null);
+        editor.classList.remove("hidden");
+      }
+    }
+  } else if (action === "save-sources") {
+    var editorBox = card.querySelector(".src-editor-box");
+    var ids = readCheckedSourceIds(editorBox);
+    api("/api/admin/users/" + encodeURIComponent(id) + "/sources", { method: "POST", body: { sourceIds: ids } })
+      .then(function () {
+        showDashSuccess("Fontes de " + user.username + " atualizadas.");
+        return loadUsers();
+      })
+      .catch(function (err) {
+        if (err.message === "unauthorized") return;
+        showDashError("Não foi possível guardar as fontes. Tenta novamente.");
+      });
+  } else if (action === "cancel-sources") {
+    var ed = card.querySelector(".src-editor");
+    if (ed) ed.classList.add("hidden");
   } else if (action === "delete") {
     openModal({
       title: "Apagar " + user.username + "?",
@@ -706,6 +745,48 @@ function doAction(id, method, path, body, successText) {
     });
 }
 
+/* ---------- Atribuição de fontes a subscritores ---------- */
+// HTML das caixas de seleção das fontes. selectedIds null = todas marcadas.
+function sourceCheckboxesHtml(selectedIds) {
+  if (!sources.length) return '<span class="hint" style="margin:0">Nenhuma fonte guardada. Adiciona primeiro uma fonte em «Fontes IPTV».</span>';
+  return sources.map(function (s) {
+    var checked = selectedIds === null || selectedIds === undefined
+      ? true
+      : selectedIds.map(String).indexOf(String(s.id)) !== -1;
+    return '<label style="display:flex;align-items:center;gap:8px;font-weight:400;cursor:pointer">'
+      + '<input type="checkbox" class="src-check" value="' + esc(s.id) + '"' + (checked ? ' checked' : '') + '>'
+      + '<span>' + esc(s.name) + ' <span style="color:var(--muted)">(' + esc(s.type) + ')</span></span></label>';
+  }).join('');
+}
+
+// Preenche as caixas do formulário «Criar subscrição» (todas marcadas).
+function renderCreateSources() {
+  var box = $("newUserSources");
+  if (box) box.innerHTML = sourceCheckboxesHtml(null);
+}
+
+// Lê as caixas marcadas dentro de um contentor: null = todas marcadas
+// (todas as fontes), array = só as marcadas (possivelmente vazio = nenhuma).
+function readCheckedSourceIds(box) {
+  if (!box) return null;
+  var checks = box.querySelectorAll(".src-check");
+  if (!checks.length) return null;
+  var marked = [];
+  checks.forEach(function (c) { if (c.checked) marked.push(c.value); });
+  return marked.length === checks.length ? null : marked;
+}
+
+function sourceNamesFor(user) {
+  if (!Array.isArray(user.sourceIds)) return "Todas";
+  if (!user.sourceIds.length) return "Nenhuma";
+  if (!sources.length) return user.sourceIds.length + " fonte(s)";
+  var names = user.sourceIds.map(function (id) {
+    var s = sources.find(function (x) { return String(x.id) === String(id); });
+    return s ? s.name : null;
+  }).filter(Boolean);
+  return names.length ? names.join(", ") : "Nenhuma";
+}
+
 /* ---------- Criar utilizador ---------- */
 $("createForm").addEventListener("submit", function (e) {
   e.preventDefault();
@@ -723,11 +804,13 @@ $("createForm").addEventListener("submit", function (e) {
 
   var btn = $("createBtn");
   btn.disabled = true; btn.textContent = "A criar…";
-  api("/api/admin/users", { method: "POST", body: { username: username, password: password, days: days, notes: notes } })
+  var srcIds = readCheckedSourceIds($("newUserSources"));
+  api("/api/admin/users", { method: "POST", body: { username: username, password: password, days: days, notes: notes, sourceIds: srcIds } })
     .then(function () {
       $("newUser").value = "";
       $("newPass").value = "";
       $("newNotes").value = "";
+      renderCreateSources();
       showDashSuccess("Subscrição de " + username + " criada (" + (days === 1 ? "teste 24 horas" : "30 dias") + ").");
       return loadUsers();
     })
@@ -821,6 +904,8 @@ function renderSources() {
   });
   $("sourceList").innerHTML = html;
   $("emptySources").classList.toggle("hidden", sources.length > 0);
+  renderCreateSources();
+  if (users.length) renderUsers();
 }
 
 $("srcType").addEventListener("change", toggleSourceFields);
@@ -846,6 +931,7 @@ $("sourceForm").addEventListener("submit", function (e) {
     if (pass || !editingSourceId) body.password = pass;
   } else {
     body.url = $("srcUrl").value.trim();
+    body.epgUrl = $("srcEpg").value.trim();
   }
 
   if (!body.name) { showDashError("O nome da fonte é obrigatório."); return; }
@@ -901,6 +987,7 @@ $("sourceList").addEventListener("click", function (e) {
     $("srcPass").value = "";
     $("srcPassHint").classList.remove("hidden");
     $("srcUrl").value = src.url || "";
+    $("srcEpg").value = src.epgUrl || "";
     $("srcSubmitBtn").textContent = "Guardar alterações";
     $("srcCancelEdit").classList.remove("hidden");
     $("sourceForm").scrollIntoView({ behavior: "smooth", block: "start" });
