@@ -42,39 +42,28 @@ const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // sessões válidas por 7 dias
 // para arrays, ordenados pela chave numérica.
 // ---------------------------------------------------------------------------
 
-// Variáveis de ambiente do Firebase (ver README.md).
-// A forma mais fiável de entregar a chave privada ao servidor é um
-// ficheiro (ex.: ficheiro secreto do Render): o ficheiro é copiado
-// byte a byte, sem colar texto longo num campo — colar já corrompeu
-// a chave duas vezes. Se FIREBASE_KEY_FILE estiver definido, lê o
-// JSON da conta de serviço desse ficheiro (project_id, client_email,
-// private_key); as variáveis individuais servem de reserva/fallback.
+// Ficheiro da chave (opcional, explícito via FIREBASE_KEY_FILE): só
+// preenche os valores que ainda não vieram das variáveis de ambiente.
+// A variável de ambiente tem SEMPRE prioridade — um ficheiro
+// desatualizado nunca pode substituir uma chave definida por variável.
+// (Não há leitura automática de firebase-key.json junto ao server.js:
+// o Render espelha o ficheiro secreto para essa pasta e uma cópia
+// corrompida dele estava a substituir a chave correta da variável.)
 let FB_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || '').trim();
 let FB_CLIENT_EMAIL = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
 let FB_PRIVATE_KEY_RAW = (process.env.FIREBASE_PRIVATE_KEY || '');
-// A chave pode vir de três sítios, por esta ordem: (1) ficheiro indicado
-// por FIREBASE_KEY_FILE (ex.: ficheiro secreto do Render); (2) ficheiro
-// firebase-key.json junto ao server.js (no repositório privado — é a
-// forma que evita colar a chave, porque colar já a corrompeu);
-// (3) variáveis de ambiente individuais. O ficheiro é lido byte a byte.
-const FB_KEY_CANDIDATES = [];
-if ((process.env.FIREBASE_KEY_FILE || '').trim()) FB_KEY_CANDIDATES.push((process.env.FIREBASE_KEY_FILE || '').trim());
-FB_KEY_CANDIDATES.push(__dirname + '/firebase-key.json');
-let keyFileUsed = null;
-for (const candidate of FB_KEY_CANDIDATES) {
+const FB_KEY_FILE = (process.env.FIREBASE_KEY_FILE || '').trim();
+if (FB_KEY_FILE && (!FB_PROJECT_ID || !FB_CLIENT_EMAIL || !FB_PRIVATE_KEY_RAW)) {
   try {
-    if (!fs.existsSync(candidate)) continue;
-    const keyJson = JSON.parse(fs.readFileSync(candidate, 'utf8'));
-    if (keyJson.project_id) FB_PROJECT_ID = String(keyJson.project_id).trim();
-    if (keyJson.client_email) FB_CLIENT_EMAIL = String(keyJson.client_email).trim();
-    if (keyJson.private_key) FB_PRIVATE_KEY_RAW = String(keyJson.private_key);
-    keyFileUsed = candidate;
-    break;
+    const keyJson = JSON.parse(fs.readFileSync(FB_KEY_FILE, 'utf8'));
+    if (!FB_PROJECT_ID && keyJson.project_id) FB_PROJECT_ID = String(keyJson.project_id).trim();
+    if (!FB_CLIENT_EMAIL && keyJson.client_email) FB_CLIENT_EMAIL = String(keyJson.client_email).trim();
+    if (!FB_PRIVATE_KEY_RAW && keyJson.private_key) FB_PRIVATE_KEY_RAW = String(keyJson.private_key);
+    console.log('Chave Firebase lida de ficheiro: ' + FB_KEY_FILE);
   } catch (e) {
-    console.error('Não foi possível ler o ficheiro da chave Firebase (' + candidate + '): ' + (e && e.message ? e.message : e));
+    console.error('Não foi possível ler o ficheiro da chave Firebase (' + FB_KEY_FILE + '): ' + (e && e.message ? e.message : e));
   }
 }
-if (keyFileUsed) console.log('Chave Firebase lida de ficheiro: ' + keyFileUsed);
 const FB_DB_URL = (process.env.FIREBASE_DB_URL || '').trim().replace(/\/+$/, '');
 // A chave privada chega normalmente com as quebras de linha escapadas (\n).
 // Normaliza: remove \r (fim de linha Windows), converte \n literais em
