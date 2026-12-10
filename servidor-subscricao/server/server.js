@@ -14,6 +14,7 @@ const DATA_DIR = __dirname + '/data';
 const USERS_FILE = DATA_DIR + '/users.json';
 const ADMINS_FILE = DATA_DIR + '/admins.json';
 const SOURCES_FILE = DATA_DIR + '/sources.json';
+const SESSIONS_FILE = DATA_DIR + '/sessions.json';
 // Versão publicada da app (para as notificações de atualização in-app).
 const APP_VERSION_FILE = DATA_DIR + '/app-version.json';
 const ADMIN_DIR = __dirname + '/../admin'; // painel de admin (ficheiros estáticos)
@@ -234,6 +235,7 @@ const STORE = {
   users: { file: USERS_FILE, path: 'users', isArray: true, fallback: [] },
   sources: { file: SOURCES_FILE, path: 'sources', isArray: true, fallback: [] },
   appVersion: { file: APP_VERSION_FILE, path: 'appVersion', isArray: false, fallback: null },
+  sessions: { file: SESSIONS_FILE, path: 'sessions', isArray: false, fallback: {} },
 };
 
 async function loadStore(kind) {
@@ -241,7 +243,7 @@ async function loadStore(kind) {
   if (USE_FIREBASE) {
     const raw = await firebaseGet(def.path);
     if (!def.isArray) {
-      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : def.fallback;
     }
     return rtdbToArray(raw, def.fallback);
   }
@@ -265,6 +267,11 @@ async function loadSources() { return loadStore('sources'); }
 async function saveSources(sources) { return saveStore('sources', sources); }
 async function loadAppVersion() { return loadStore('appVersion'); }
 async function saveAppVersion(v) { return saveStore('appVersion', v); }
+async function loadSessions() {
+  const raw = await loadStore('sessions');
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+async function saveSessions(sessions) { return saveStore('sessions', sessions); }
 
 // Vista pública do registo de versão (nunca inclui mais nada).
 function publicAppVersion(v) {
@@ -347,38 +354,56 @@ function verifyPassword(password, stored) {
 }
 
 // ---------------------------------------------------------------------------
-// Sessões (em memória): token aleatório de 32 bytes (hex), válido 7 dias.
+// Sessões persistentes (Firebase ou ficheiros JSON): token aleatório de
+// 32 bytes (hex), válido 7 dias. Antes eram só em memória — cada
+// reinício do servidor (plano gratuito) apagava todas as sessões e
+// obrigava toda a gente a iniciar sessão outra vez. Agora a sessão
+// sobrevive a reinícios e a app mantém o utilizador ligado.
 // ---------------------------------------------------------------------------
-const sessions = new Map(); // token -> { type: 'admin'|'user', username, userId, expiresAt }
-
-function createSession(type, username, userId) {
+async function createSession(type, username, userId) {
   const token = crypto.randomBytes(32).toString('hex');
-  sessions.set(token, {
+  const sessions = await loadSessions();
+  // Limpar sessões expiradas para a loja não crescer sem limite.
+  const now = Date.now();
+  for (const [t, s] of Object.entries(sessions)) {
+    if (!s || !s.expiresAt || now > s.expiresAt) delete sessions[t];
+  }
+  sessions[token] = {
     type,
     username,
     userId: userId || null,
-    expiresAt: Date.now() + TOKEN_TTL_MS,
-  });
+    expiresAt: now + TOKEN_TTL_MS,
+  };
+  await saveSessions(sessions);
   return token;
 }
 
-function getSession(req) {
+async function getSession(req) {
   const auth = req.headers['authorization'] || '';
   const m = auth.match(/^Bearer\s+(.+)$/i);
   if (!m) return null;
-  const s = sessions.get(m[1].trim());
+  const token = m[1].trim();
+  const sessions = await loadSessions();
+  const s = sessions[token];
   if (!s) return null;
   if (Date.now() > s.expiresAt) {
-    sessions.delete(m[1].trim());
+    delete sessions[token];
+    await saveSessions(sessions).catch(() => {});
     return null;
   }
   return s;
 }
 
-function revokeUserSessions(userId) {
-  for (const [token, s] of sessions) {
-    if (s.type === 'user' && s.userId === userId) sessions.delete(token);
+async function revokeUserSessions(userId) {
+  const sessions = await loadSessions();
+  let changed = false;
+  for (const [token, s] of Object.entries(sessions)) {
+    if (s && s.type === 'user' && s.userId === userId) {
+      delete sessions[token];
+      changed = true;
+    }
   }
+  if (changed) await saveSessions(sessions);
 }
 
 // ---------------------------------------------------------------------------
@@ -554,13 +579,13 @@ async function handleApi(req, res, pathname) {
     if (!admin || !verifyPassword(password, admin.passwordHash)) {
       return sendJson(res, 401, { error: 'invalid' });
     }
-    const token = createSession('admin', admin.username, null);
+    const token = await createSession('admin', admin.username, null);
     return sendJson(res, 200, { token });
   }
 
   // ---- Rotas de admin protegidas ----
-  const requireAdmin = () => {
-    const s = getSession(req);
+  const requireAdmin = async () => {
+    const s = await getSession(req);
     if (!s || s.type !== 'admin') {
       sendJson(res, 401, { error: 'invalid' });
       return null;
@@ -570,13 +595,13 @@ async function handleApi(req, res, pathname) {
 
   // GET /api/admin/users
   if (req.method === 'GET' && pathname === '/api/admin/users') {
-    if (!requireAdmin()) return;
+    if (!(await requireAdmin())) return;
     return sendJson(res, 200, (await loadUsers()).map(publicUser));
   }
 
   // POST /api/admin/users — criar subscritor (days: 30 subscrição | 1 teste 24h)
   if (req.method === 'POST' && pathname === '/api/admin/users') {
-    if (!requireAdmin()) return;
+    if (!(await requireAdmin())) return;
     const username = (body.username || '').toString().trim();
     const password = (body.password || '').toString();
     const days = body.days;
@@ -607,7 +632,7 @@ async function handleApi(req, res, pathname) {
   // Rotas /api/admin/users/:id/...
   const userAction = pathname.match(/^\/api\/admin\/users\/([^/]+)\/(renew|disable|enable|password)$/);
   if (req.method === 'POST' && userAction) {
-    if (!requireAdmin()) return;
+    if (!(await requireAdmin())) return;
     const id = userAction[1];
     const action = userAction[2];
     const users = await loadUsers();
@@ -625,7 +650,7 @@ async function handleApi(req, res, pathname) {
     if (action === 'disable') {
       user.status = 'disabled';
       await saveUsers(users);
-      revokeUserSessions(user.id);
+      await revokeUserSessions(user.id);
       return sendJson(res, 200, publicUser(user));
     }
     if (action === 'enable') {
@@ -638,7 +663,7 @@ async function handleApi(req, res, pathname) {
       if (password.length < 4) return sendJson(res, 400, { error: 'password_too_short' });
       user.passwordHash = hashPassword(password);
       await saveUsers(users);
-      revokeUserSessions(user.id);
+      await revokeUserSessions(user.id);
       return sendJson(res, 200, publicUser(user));
     }
   }
@@ -646,14 +671,14 @@ async function handleApi(req, res, pathname) {
   // DELETE /api/admin/users/:id
   const userDelete = pathname.match(/^\/api\/admin\/users\/([^/]+)$/);
   if (req.method === 'DELETE' && userDelete) {
-    if (!requireAdmin()) return;
+    if (!(await requireAdmin())) return;
     const id = userDelete[1];
     const users = await loadUsers();
     const idx = users.findIndex((u) => u.id === id);
     if (idx === -1) return sendJson(res, 404, { error: 'not_found' });
     users.splice(idx, 1);
     await saveUsers(users);
-    revokeUserSessions(id);
+    await revokeUserSessions(id);
     return sendJson(res, 200, { ok: true });
   }
 
@@ -661,13 +686,13 @@ async function handleApi(req, res, pathname) {
 
   // GET /api/admin/sources — lista as fontes SEM as palavras-passe
   if (req.method === 'GET' && pathname === '/api/admin/sources') {
-    if (!requireAdmin()) return;
+    if (!(await requireAdmin())) return;
     return sendJson(res, 200, (await loadSources()).map(publicSource));
   }
 
   // POST /api/admin/sources — criar uma fonte
   if (req.method === 'POST' && pathname === '/api/admin/sources') {
-    if (!requireAdmin()) return;
+    if (!(await requireAdmin())) return;
     const input = normalizeSourceInput(body);
     const err = validateSource(input);
     if (err) return sendJson(res, 400, { error: err });
@@ -697,7 +722,7 @@ async function handleApi(req, res, pathname) {
   // (palavra-passe vazia ou ausente mantém a palavra-passe guardada)
   const sourceUpdate = pathname.match(/^\/api\/admin\/sources\/([^/]+)$/);
   if (req.method === 'POST' && sourceUpdate) {
-    if (!requireAdmin()) return;
+    if (!(await requireAdmin())) return;
     const id = sourceUpdate[1];
     const sources = await loadSources();
     const source = sources.find((s) => s.id === id);
@@ -742,7 +767,7 @@ async function handleApi(req, res, pathname) {
   // POST /api/admin/sources/:id/enable | /disable — ativar/desativar uma fonte
   const sourceToggle = pathname.match(/^\/api\/admin\/sources\/([^/]+)\/(enable|disable)$/);
   if (req.method === 'POST' && sourceToggle) {
-    if (!requireAdmin()) return;
+    if (!(await requireAdmin())) return;
     const id = sourceToggle[1];
     const action = sourceToggle[2];
     const sources = await loadSources();
@@ -756,7 +781,7 @@ async function handleApi(req, res, pathname) {
   // DELETE /api/admin/sources/:id
   const sourceDelete = pathname.match(/^\/api\/admin\/sources\/([^/]+)$/);
   if (req.method === 'DELETE' && sourceDelete) {
-    if (!requireAdmin()) return;
+    if (!(await requireAdmin())) return;
     const id = sourceDelete[1];
     const sources = await loadSources();
     const idx = sources.findIndex((s) => s.id === id);
@@ -770,14 +795,14 @@ async function handleApi(req, res, pathname) {
 
   // GET /api/admin/app-version — registo guardado (ou objeto vazio)
   if (req.method === 'GET' && pathname === '/api/admin/app-version') {
-    if (!requireAdmin()) return;
+    if (!(await requireAdmin())) return;
     const v = publicAppVersion(await loadAppVersion());
     return sendJson(res, 200, v || {});
   }
 
   // POST /api/admin/app-version — guardar a versão publicada
   if (req.method === 'POST' && pathname === '/api/admin/app-version') {
-    if (!requireAdmin()) return;
+    if (!(await requireAdmin())) return;
     const raw = body.versionCode;
     let versionCode = NaN;
     if (typeof raw === 'number') versionCode = raw;
@@ -826,7 +851,7 @@ async function handleApi(req, res, pathname) {
       user.deviceId = deviceId; // vincular o dispositivo no primeiro login
       await saveUsers(users);
     }
-    const token = createSession('user', user.username, user.id);
+    const token = await createSession('user', user.username, user.id);
     return sendJson(res, 200, {
       token,
       username: user.username,
@@ -837,7 +862,7 @@ async function handleApi(req, res, pathname) {
 
   // GET /api/session — validar sessão do subscritor
   if (req.method === 'GET' && pathname === '/api/session') {
-    const s = getSession(req);
+    const s = await getSession(req);
     if (!s || s.type !== 'user') return sendJson(res, 401, { error: 'invalid' });
     const user = (await loadUsers()).find((u) => u.id === s.userId);
     if (!user || user.status === 'disabled') return sendJson(res, 401, { error: 'invalid' });
@@ -855,7 +880,7 @@ async function handleApi(req, res, pathname) {
   // A app precisa das credenciais para construir os endereços dos canais.
   // Sem sessão de subscritor válida e dentro do prazo, nada é servido.
   if (req.method === 'GET' && pathname === '/api/sources') {
-    const s = getSession(req);
+    const s = await getSession(req);
     if (!s || s.type !== 'user') return sendJson(res, 401, { error: 'invalid' });
     const user = (await loadUsers()).find((u) => u.id === s.userId);
     if (!user || user.status === 'disabled') return sendJson(res, 401, { error: 'invalid' });
