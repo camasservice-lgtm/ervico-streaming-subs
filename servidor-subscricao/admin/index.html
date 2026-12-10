@@ -310,6 +310,23 @@
       </div>
     </div>
 
+    <div class="card">
+      <h2>Atualização da app</h2>
+      <p class="hint" style="margin-top:0;margin-bottom:14px">Depois de guardares, a app mostra uma notificação de atualização a todos os subscritores com estas melhorias.</p>
+      <p class="hint" id="updCurrent" style="margin-top:0;margin-bottom:14px">Versão publicada: nenhuma.</p>
+      <form id="updForm">
+        <label for="updCode">Código da versão</label>
+        <input id="updCode" type="number" min="0" step="1" placeholder="Ex.: 15" required>
+        <label for="updName">Nome da versão</label>
+        <input id="updName" type="text" autocomplete="off" placeholder="Ex.: 3.5" required>
+        <label for="updUrl">Ligação do APK (URL)</label>
+        <input id="updUrl" type="url" autocomplete="off" placeholder="https://drive.google.com/…">
+        <label for="updNotes">Melhorias (mostradas na notificação)</label>
+        <textarea id="updNotes" rows="4" placeholder="Ex.: Login novo e mais rápido.&#10;Canais a carregar mais depressa."></textarea>
+        <button class="btn-block" type="submit" id="updSaveBtn">Guardar atualização</button>
+      </form>
+    </div>
+
     <div class="card" style="padding-bottom:12px">
       <h2>Subscritores</h2>
       <div class="toolbar">
@@ -475,6 +492,7 @@ function logout(sessionExpired) {
   users = [];
   sources = [];
   resetSourceForm();
+  resetAppVersionForm();
   showAuth();
   if (sessionExpired) showAuthError("A sessão expirou. Inicia sessão novamente.");
 }
@@ -505,6 +523,7 @@ $("loginForm").addEventListener("submit", function (e) {
       showDash();
       loadUsers();
       loadSources();
+      loadAppVersion();
     })
     .catch(function (err) {
       if (err.message === "unauthorized") return; /* logout já tratou */
@@ -554,13 +573,17 @@ function loadUsers() {
   $("emptyList").classList.add("hidden");
   return api("/api/admin/users")
     .then(function (data) {
-      users = Array.isArray(data) ? data : [];
+      /* Uma resposta sem lista (formato inesperado) é uma falha de
+         carregamento, não uma lista vazia: nunca mostrar "Nenhum
+         subscritor encontrado." quando o carregamento falhou. */
+      if (!Array.isArray(data)) throw new Error("bad_response");
+      users = data;
       renderUsers();
     })
     .catch(function (err) {
       if (err.message === "unauthorized") return;
       $("listLoading").classList.add("hidden");
-      showDashError("Não foi possível carregar os subscritores. Tenta atualizar.");
+      showDashError("Não foi possível carregar os utilizadores. Verifica a ligação e tenta de novo.");
     });
 }
 
@@ -916,6 +939,70 @@ $("sourceList").addEventListener("click", function (e) {
   }
 });
 
+/* ---------- Atualização da app ---------- */
+function appVersionErrorText(err) {
+  var map = {
+    invalid_version_code: "O código da versão tem de ser um número inteiro igual ou maior que 0.",
+    invalid_apk_url: "A ligação do APK tem de começar por https://",
+    invalid_notes: "As melhorias têm de ser texto."
+  };
+  if (err && err.data && err.data.error && map[err.data.error]) return map[err.data.error];
+  if (err && map[err.message]) return map[err.message];
+  return "Não foi possível guardar a atualização. Tenta novamente.";
+}
+
+function resetAppVersionForm() {
+  $("updForm").reset();
+  $("updCurrent").textContent = "Versão publicada: nenhuma.";
+}
+
+function loadAppVersion() {
+  return api("/api/admin/app-version")
+    .then(function (data) {
+      if (data && typeof data.versionCode === "number") {
+        $("updCode").value = data.versionCode;
+        $("updName").value = data.versionName || "";
+        $("updUrl").value = data.apkUrl || "";
+        $("updNotes").value = data.notes || "";
+        $("updCurrent").textContent = "Versão publicada: " + data.versionName +
+          " (código " + data.versionCode + ").";
+      } else {
+        $("updCurrent").textContent = "Versão publicada: nenhuma.";
+      }
+    })
+    .catch(function (err) {
+      if (err.message === "unauthorized") return;
+      $("updCurrent").textContent = "Versão publicada: por confirmar.";
+    });
+}
+
+$("updForm").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var codeRaw = $("updCode").value.trim();
+  var code = /^\d+$/.test(codeRaw) ? parseInt(codeRaw, 10) : NaN;
+  var name = $("updName").value.trim();
+  var url = $("updUrl").value.trim();
+  var notes = $("updNotes").value;
+
+  if (isNaN(code) || code < 0) { showDashError("O código da versão tem de ser um número inteiro igual ou maior que 0."); return; }
+  if (!name) { showDashError("O nome da versão é obrigatório."); return; }
+  if (!/^https:\/\//i.test(url)) { showDashError("A ligação do APK tem de começar por https://"); return; }
+
+  var btn = $("updSaveBtn");
+  btn.disabled = true; btn.textContent = "A guardar…";
+  api("/api/admin/app-version", { method: "POST", body: { versionCode: code, versionName: name, apkUrl: url, notes: notes } })
+    .then(function (data) {
+      $("updCurrent").textContent = "Versão publicada: " + data.versionName +
+        " (código " + data.versionCode + ").";
+      showDashSuccess("Atualização " + data.versionName + " guardada. A app vai avisar os subscritores.");
+    })
+    .catch(function (err) {
+      if (err.message === "unauthorized") return;
+      showDashError(appVersionErrorText(err));
+    })
+    .finally(function () { btn.disabled = false; btn.textContent = "Guardar atualização"; });
+});
+
 /* ---------- Modal ---------- */
 function openModal(opts) {
   modalAction = opts;
@@ -948,7 +1035,7 @@ $("modalConfirm").addEventListener("click", function () {
 });
 
 /* ---------- Arranque ---------- */
-if (token) { showDash(); loadUsers(); loadSources(); } else { showAuth(); }
+if (token) { showDash(); loadUsers(); loadSources(); loadAppVersion(); } else { showAuth(); }
 </script>
 </body>
 </html>
