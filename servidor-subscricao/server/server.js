@@ -1,7 +1,9 @@
 // Servidor de subscrições — Serviço de Streaming (com.samara.streaming)
 // ZERO dependências externas: só node:http, node:crypto e node:fs.
 // Arranque:  node server.js        (PORT via env, por omissão 3000)
-// Dados em ./data/users.json e ./data/admins.json (JSON). Sessões em memória.
+// Dados em ./data/users.json e ./data/admins.json (JSON) ou no Firebase
+// Realtime Database (quando as variáveis FIREBASE_* estão definidas).
+// Sessões em memória.
 
 const http = require('node:http');
 const crypto = require('node:crypto');
@@ -11,12 +13,55 @@ const PORT = parseInt(process.env.PORT || '3000', 10);
 const DATA_DIR = __dirname + '/data';
 const USERS_FILE = DATA_DIR + '/users.json';
 const ADMINS_FILE = DATA_DIR + '/admins.json';
+const SOURCES_FILE = DATA_DIR + '/sources.json';
+// Versão publicada da app (para as notificações de atualização in-app).
+const APP_VERSION_FILE = DATA_DIR + '/app-version.json';
 const ADMIN_DIR = __dirname + '/../admin'; // painel de admin (ficheiros estáticos)
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // sessões válidas por 7 dias
 
 // ---------------------------------------------------------------------------
-// Armazenamento (ficheiros JSON)
+// Armazenamento
 // ---------------------------------------------------------------------------
+// Dois motores, mesma interface (funções load*/save* assíncronas):
+//   - "json": ficheiros em ./data/ (comportamento original). É o motor usado
+//     quando o Firebase não está configurado.
+//   - "firebase": Firebase Realtime Database (plano gratuito Spark), via a
+//     sua API REST, autenticada com um JWT de conta de serviço (RS256,
+//     assinado com node:crypto — sem dependências novas).
+// O motor é escolhido no arranque: se as quatro variáveis FIREBASE_DB_URL,
+// FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL e FIREBASE_PRIVATE_KEY
+// estiverem definidas, usa o Firebase; senão, usa os ficheiros JSON.
+//
+// Mapeamento no Firebase (caminhos na base de dados):
+//   /admins      <-> admins.json      (array)
+//   /users       <-> users.json       (array)
+//   /sources     <-> sources.json     (array)
+//   /appVersion  <-> app-version.json (objeto)
+// O Realtime Database guarda arrays como objetos com chaves numéricas
+// ("0", "1", ...); na leitura, esses objetos são convertidos de volta
+// para arrays, ordenados pela chave numérica.
+// ---------------------------------------------------------------------------
+
+// Variáveis de ambiente do Firebase (ver README.md).
+const FB_DB_URL = (process.env.FIREBASE_DB_URL || '').trim().replace(/\/+$/, '');
+const FB_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || '').trim();
+const FB_CLIENT_EMAIL = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+// A chave privada chega normalmente com as quebras de linha escapadas (\n).
+const FB_PRIVATE_KEY = (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n');
+// URL do endpoint de token OAuth2 (só para testes locais, com um stub).
+const FB_TOKEN_URL = (process.env.FIREBASE_TOKEN_URL || 'https://oauth2.googleapis.com/token').trim();
+const USE_FIREBASE = Boolean(FB_DB_URL && FB_PROJECT_ID && FB_CLIENT_EMAIL && FB_PRIVATE_KEY);
+const STORAGE_BACKEND = USE_FIREBASE ? 'firebase' : 'json';
+
+// Erro de armazenamento: erro claro (HTTP 503), nunca confundido com uma
+// lista vazia nem com um "não encontrado".
+function storageError(code) {
+  const err = new Error(code);
+  err.code = 'storage_unavailable';
+  err.storageCode = code;
+  return err;
+}
+
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 }
@@ -36,13 +81,167 @@ function writeJson(file, data) {
   fs.renameSync(tmp, file);
 }
 
-function loadUsers() { return readJson(USERS_FILE, []); }
-function saveUsers(users) { writeJson(USERS_FILE, users); }
-function loadAdmins() { return readJson(ADMINS_FILE, []); }
-function saveAdmins(admins) { writeJson(ADMINS_FILE, admins); }
-const SOURCES_FILE = DATA_DIR + '/sources.json';
-function loadSources() { return readJson(SOURCES_FILE, []); }
-function saveSources(sources) { writeJson(SOURCES_FILE, sources); }
+// ---- Firebase: token OAuth2 (conta de serviço, JWT RS256) ----
+// O token de acesso é guardado em memória e reutilizado até 5 minutos
+// antes de expirar; depois é pedido um novo.
+let fbAccessToken = null;
+let fbAccessTokenExpiresAt = 0;
+
+function base64url(input) {
+  return Buffer.from(input).toString('base64url');
+}
+
+async function firebaseAccessToken() {
+  if (fbAccessToken && Date.now() < fbAccessTokenExpiresAt - 5 * 60 * 1000) {
+    return fbAccessToken;
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const header = { alg: 'RS256', typ: 'JWT' };
+  const claims = {
+    iss: FB_CLIENT_EMAIL,
+    scope: 'https://www.googleapis.com/auth/firebase.database',
+    aud: FB_TOKEN_URL,
+    exp: now + 3600,
+    iat: now,
+  };
+  const signingInput = base64url(JSON.stringify(header)) + '.' + base64url(JSON.stringify(claims));
+  let signature;
+  try {
+    signature = crypto.sign('sha256', Buffer.from(signingInput, 'utf8'), FB_PRIVATE_KEY);
+  } catch (e) {
+    throw storageError('firebase_auth_failed');
+  }
+  const assertion = signingInput + '.' + base64url(signature);
+  let res;
+  try {
+    res = await fetch(FB_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }).toString(),
+    });
+  } catch (e) {
+    throw storageError('firebase_unavailable');
+  }
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* corpo inválido */ }
+  if (!res.ok || !data || !data.access_token) throw storageError('firebase_auth_failed');
+  fbAccessToken = data.access_token;
+  const ttl = Number(data.expires_in) || 3600;
+  fbAccessTokenExpiresAt = Date.now() + ttl * 1000;
+  return fbAccessToken;
+}
+
+// ---- Firebase: API REST do Realtime Database ----
+// Um 401 limpa o token guardado e repete o pedido uma vez com um token novo.
+const FB_FETCH_TIMEOUT_MS = 20000;
+
+async function firebaseFetch(path, init, retried) {
+  const token = await firebaseAccessToken();
+  const headers = Object.assign({}, (init && init.headers) || {}, {
+    Authorization: 'Bearer ' + token,
+  });
+  let res;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FB_FETCH_TIMEOUT_MS);
+    try {
+      res = await fetch(FB_DB_URL + '/' + String(path).replace(/^\/+/, '') + '.json',
+        Object.assign({}, init, { headers, signal: controller.signal }));
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (e) {
+    throw storageError('firebase_unavailable');
+  }
+  if (res.status === 401 && !retried) {
+    fbAccessToken = null;
+    fbAccessTokenExpiresAt = 0;
+    return firebaseFetch(path, init, true);
+  }
+  if (!res.ok) throw storageError('firebase_unavailable');
+  return res;
+}
+
+async function firebaseGet(path) {
+  const res = await firebaseFetch(path, {});
+  try { return await res.json(); } catch (e) { return null; }
+}
+
+async function firebasePut(path, value) {
+  await firebaseFetch(path, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(value),
+  });
+}
+
+// Converte o valor lido do RTDB para array: objetos com chaves
+// numéricas ("0", "1", ...) voltam a ser arrays ordenados pela chave.
+// null / objeto vazio / outro formato devolve o fallback.
+function rtdbToArray(value, fallback) {
+  if (value == null) return fallback;
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'object') {
+    const keys = Object.keys(value);
+    if (keys.length === 0) return fallback;
+    if (keys.every((k) => /^\d+$/.test(k))) {
+      return keys.sort((a, b) => Number(a) - Number(b)).map((k) => value[k]);
+    }
+  }
+  return fallback;
+}
+
+// ---- Interface única de armazenamento (assíncrona) ----
+const STORE = {
+  admins: { file: ADMINS_FILE, path: 'admins', isArray: true, fallback: [] },
+  users: { file: USERS_FILE, path: 'users', isArray: true, fallback: [] },
+  sources: { file: SOURCES_FILE, path: 'sources', isArray: true, fallback: [] },
+  appVersion: { file: APP_VERSION_FILE, path: 'appVersion', isArray: false, fallback: null },
+};
+
+async function loadStore(kind) {
+  const def = STORE[kind];
+  if (USE_FIREBASE) {
+    const raw = await firebaseGet(def.path);
+    if (!def.isArray) {
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+    }
+    return rtdbToArray(raw, def.fallback);
+  }
+  return readJson(def.file, def.fallback);
+}
+
+async function saveStore(kind, value) {
+  const def = STORE[kind];
+  if (USE_FIREBASE) {
+    await firebasePut(def.path, value);
+    return;
+  }
+  writeJson(def.file, value);
+}
+
+async function loadUsers() { return loadStore('users'); }
+async function saveUsers(users) { return saveStore('users', users); }
+async function loadAdmins() { return loadStore('admins'); }
+async function saveAdmins(admins) { return saveStore('admins', admins); }
+async function loadSources() { return loadStore('sources'); }
+async function saveSources(sources) { return saveStore('sources', sources); }
+async function loadAppVersion() { return loadStore('appVersion'); }
+async function saveAppVersion(v) { return saveStore('appVersion', v); }
+
+// Vista pública do registo de versão (nunca inclui mais nada).
+function publicAppVersion(v) {
+  if (!v || typeof v !== 'object') return null;
+  return {
+    versionCode: v.versionCode,
+    versionName: v.versionName || String(v.versionCode),
+    apkUrl: v.apkUrl || '',
+    notes: v.notes || '',
+  };
+}
 
 // Vista pública de uma fonte (para o painel de admin): nunca inclui a palavra-passe.
 function publicSource(s) {
@@ -286,9 +485,18 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true });
   }
 
+  // GET /api/app-version — versão publicada da app (público, sem login).
+  // A app consulta-o para saber se há uma atualização. Sem registo
+  // guardado, responde 404 {error:"no_version"}.
+  if (req.method === 'GET' && pathname === '/api/app-version') {
+    const v = publicAppVersion(await loadAppVersion());
+    if (!v) return sendJson(res, 404, { error: 'no_version' });
+    return sendJson(res, 200, v);
+  }
+
   // POST /api/admin/setup — cria o PRIMEIRO admin, só se ainda não existir nenhum
   if (req.method === 'POST' && pathname === '/api/admin/setup') {
-    const admins = loadAdmins();
+    const admins = await loadAdmins();
     if (admins.length > 0) return sendJson(res, 403, { error: 'admin_exists' });
     const username = (body.username || '').toString().trim();
     const password = (body.password || '').toString();
@@ -300,7 +508,7 @@ async function handleApi(req, res, pathname) {
       passwordHash: hashPassword(password),
       createdAt: new Date().toISOString(),
     });
-    saveAdmins(admins);
+    await saveAdmins(admins);
     return sendJson(res, 201, { ok: true, username });
   }
 
@@ -308,7 +516,7 @@ async function handleApi(req, res, pathname) {
   if (req.method === 'POST' && pathname === '/api/admin/login') {
     const username = (body.username || '').toString().trim().toLowerCase();
     const password = (body.password || '').toString();
-    const admin = loadAdmins().find((a) => a.username.toLowerCase() === username);
+    const admin = (await loadAdmins()).find((a) => a.username.toLowerCase() === username);
     if (!admin || !verifyPassword(password, admin.passwordHash)) {
       return sendJson(res, 401, { error: 'invalid' });
     }
@@ -329,7 +537,7 @@ async function handleApi(req, res, pathname) {
   // GET /api/admin/users
   if (req.method === 'GET' && pathname === '/api/admin/users') {
     if (!requireAdmin()) return;
-    return sendJson(res, 200, loadUsers().map(publicUser));
+    return sendJson(res, 200, (await loadUsers()).map(publicUser));
   }
 
   // POST /api/admin/users — criar subscritor (days: 30 subscrição | 1 teste 24h)
@@ -342,7 +550,7 @@ async function handleApi(req, res, pathname) {
     if (!username) return sendJson(res, 400, { error: 'username_required' });
     if (password.length < 4) return sendJson(res, 400, { error: 'password_too_short' });
     if (days !== 30 && days !== 1) return sendJson(res, 400, { error: 'invalid_days' });
-    const users = loadUsers();
+    const users = await loadUsers();
     if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
       return sendJson(res, 400, { error: 'username_exists' });
     }
@@ -358,7 +566,7 @@ async function handleApi(req, res, pathname) {
       notes,
     };
     users.push(user);
-    saveUsers(users);
+    await saveUsers(users);
     return sendJson(res, 201, publicUser(user));
   }
 
@@ -368,7 +576,7 @@ async function handleApi(req, res, pathname) {
     if (!requireAdmin()) return;
     const id = userAction[1];
     const action = userAction[2];
-    const users = loadUsers();
+    const users = await loadUsers();
     const user = users.find((u) => u.id === id);
     if (!user) return sendJson(res, 404, { error: 'not_found' });
 
@@ -377,25 +585,25 @@ async function handleApi(req, res, pathname) {
       if (!Number.isFinite(days) || days <= 0) return sendJson(res, 400, { error: 'invalid_days' });
       const base = Math.max(new Date(user.expiresAt).getTime(), Date.now());
       user.expiresAt = new Date(base + days * 24 * 60 * 60 * 1000).toISOString();
-      saveUsers(users);
+      await saveUsers(users);
       return sendJson(res, 200, publicUser(user));
     }
     if (action === 'disable') {
       user.status = 'disabled';
-      saveUsers(users);
+      await saveUsers(users);
       revokeUserSessions(user.id);
       return sendJson(res, 200, publicUser(user));
     }
     if (action === 'enable') {
       user.status = 'active';
-      saveUsers(users);
+      await saveUsers(users);
       return sendJson(res, 200, publicUser(user));
     }
     if (action === 'password') {
       const password = (body.password || '').toString();
       if (password.length < 4) return sendJson(res, 400, { error: 'password_too_short' });
       user.passwordHash = hashPassword(password);
-      saveUsers(users);
+      await saveUsers(users);
       revokeUserSessions(user.id);
       return sendJson(res, 200, publicUser(user));
     }
@@ -406,11 +614,11 @@ async function handleApi(req, res, pathname) {
   if (req.method === 'DELETE' && userDelete) {
     if (!requireAdmin()) return;
     const id = userDelete[1];
-    const users = loadUsers();
+    const users = await loadUsers();
     const idx = users.findIndex((u) => u.id === id);
     if (idx === -1) return sendJson(res, 404, { error: 'not_found' });
     users.splice(idx, 1);
-    saveUsers(users);
+    await saveUsers(users);
     revokeUserSessions(id);
     return sendJson(res, 200, { ok: true });
   }
@@ -420,7 +628,7 @@ async function handleApi(req, res, pathname) {
   // GET /api/admin/sources — lista as fontes SEM as palavras-passe
   if (req.method === 'GET' && pathname === '/api/admin/sources') {
     if (!requireAdmin()) return;
-    return sendJson(res, 200, loadSources().map(publicSource));
+    return sendJson(res, 200, (await loadSources()).map(publicSource));
   }
 
   // POST /api/admin/sources — criar uma fonte
@@ -445,9 +653,9 @@ async function handleApi(req, res, pathname) {
       enabled: input.enabled !== undefined ? input.enabled : true,
       createdAt: now,
     };
-    const sources = loadSources();
+    const sources = await loadSources();
     sources.push(source);
-    saveSources(sources);
+    await saveSources(sources);
     return sendJson(res, 201, publicSource(source));
   }
 
@@ -457,7 +665,7 @@ async function handleApi(req, res, pathname) {
   if (req.method === 'POST' && sourceUpdate) {
     if (!requireAdmin()) return;
     const id = sourceUpdate[1];
-    const sources = loadSources();
+    const sources = await loadSources();
     const source = sources.find((s) => s.id === id);
     if (!source) return sendJson(res, 404, { error: 'not_found' });
     const input = normalizeSourceInput(body);
@@ -493,7 +701,7 @@ async function handleApi(req, res, pathname) {
       source.url = merged.url;
     }
     if (input.enabled !== undefined) source.enabled = input.enabled;
-    saveSources(sources);
+    await saveSources(sources);
     return sendJson(res, 200, publicSource(source));
   }
 
@@ -503,11 +711,11 @@ async function handleApi(req, res, pathname) {
     if (!requireAdmin()) return;
     const id = sourceToggle[1];
     const action = sourceToggle[2];
-    const sources = loadSources();
+    const sources = await loadSources();
     const source = sources.find((s) => s.id === id);
     if (!source) return sendJson(res, 404, { error: 'not_found' });
     source.enabled = action === 'enable';
-    saveSources(sources);
+    await saveSources(sources);
     return sendJson(res, 200, publicSource(source));
   }
 
@@ -516,12 +724,51 @@ async function handleApi(req, res, pathname) {
   if (req.method === 'DELETE' && sourceDelete) {
     if (!requireAdmin()) return;
     const id = sourceDelete[1];
-    const sources = loadSources();
+    const sources = await loadSources();
     const idx = sources.findIndex((s) => s.id === id);
     if (idx === -1) return sendJson(res, 404, { error: 'not_found' });
     sources.splice(idx, 1);
-    saveSources(sources);
+    await saveSources(sources);
     return sendJson(res, 200, { ok: true });
+  }
+
+  // ---- Versão da app (notificações de atualização in-app) ----
+
+  // GET /api/admin/app-version — registo guardado (ou objeto vazio)
+  if (req.method === 'GET' && pathname === '/api/admin/app-version') {
+    if (!requireAdmin()) return;
+    const v = publicAppVersion(await loadAppVersion());
+    return sendJson(res, 200, v || {});
+  }
+
+  // POST /api/admin/app-version — guardar a versão publicada
+  if (req.method === 'POST' && pathname === '/api/admin/app-version') {
+    if (!requireAdmin()) return;
+    const raw = body.versionCode;
+    let versionCode = NaN;
+    if (typeof raw === 'number') versionCode = raw;
+    else if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
+      versionCode = parseInt(raw.trim(), 10);
+    }
+    if (!Number.isInteger(versionCode) || versionCode < 0) {
+      return sendJson(res, 400, { error: 'invalid_version_code' });
+    }
+    const apkUrl = (body.apkUrl || '').toString().trim();
+    if (!apkUrl.toLowerCase().startsWith('https://')) {
+      return sendJson(res, 400, { error: 'invalid_apk_url' });
+    }
+    if (body.notes !== undefined && typeof body.notes !== 'string') {
+      return sendJson(res, 400, { error: 'invalid_notes' });
+    }
+    const versionName = (body.versionName || '').toString().trim() || String(versionCode);
+    const record = {
+      versionCode,
+      versionName,
+      apkUrl,
+      notes: (body.notes || '').toString(),
+    };
+    await saveAppVersion(record);
+    return sendJson(res, 200, publicAppVersion(record));
   }
 
   // POST /api/login — login do subscritor (liga o deviceId no primeiro login)
@@ -529,7 +776,7 @@ async function handleApi(req, res, pathname) {
     const username = (body.username || '').toString().trim().toLowerCase();
     const password = (body.password || '').toString();
     const deviceId = body.deviceId != null ? body.deviceId.toString() : null;
-    const users = loadUsers();
+    const users = await loadUsers();
     const user = users.find((u) => u.username.toLowerCase() === username);
     if (!user || !verifyPassword(password, user.passwordHash) || user.status === 'disabled') {
       return sendJson(res, 401, { error: 'invalid' });
@@ -543,7 +790,7 @@ async function handleApi(req, res, pathname) {
       }
     } else if (deviceId) {
       user.deviceId = deviceId; // vincular o dispositivo no primeiro login
-      saveUsers(users);
+      await saveUsers(users);
     }
     const token = createSession('user', user.username, user.id);
     return sendJson(res, 200, {
@@ -558,7 +805,7 @@ async function handleApi(req, res, pathname) {
   if (req.method === 'GET' && pathname === '/api/session') {
     const s = getSession(req);
     if (!s || s.type !== 'user') return sendJson(res, 401, { error: 'invalid' });
-    const user = loadUsers().find((u) => u.id === s.userId);
+    const user = (await loadUsers()).find((u) => u.id === s.userId);
     if (!user || user.status === 'disabled') return sendJson(res, 401, { error: 'invalid' });
     if (new Date(user.expiresAt).getTime() <= Date.now()) {
       return sendJson(res, 401, { error: 'expired' });
@@ -576,12 +823,12 @@ async function handleApi(req, res, pathname) {
   if (req.method === 'GET' && pathname === '/api/sources') {
     const s = getSession(req);
     if (!s || s.type !== 'user') return sendJson(res, 401, { error: 'invalid' });
-    const user = loadUsers().find((u) => u.id === s.userId);
+    const user = (await loadUsers()).find((u) => u.id === s.userId);
     if (!user || user.status === 'disabled') return sendJson(res, 401, { error: 'invalid' });
     if (new Date(user.expiresAt).getTime() <= Date.now()) {
       return sendJson(res, 401, { error: 'expired' });
     }
-    const enabled = loadSources().filter((src) => src.enabled !== false);
+    const enabled = (await loadSources()).filter((src) => src.enabled !== false);
     return sendJson(res, 200, enabled.map((src) => ({
       id: src.id,
       name: src.name,
@@ -613,7 +860,12 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/health' || pathname.startsWith('/api/')) {
     handleApi(req, res, pathname).catch((err) => {
       console.error(err);
-      if (!res.headersSent) sendJson(res, 500, { error: 'internal' });
+      if (!res.headersSent) {
+        if (err && err.code === 'storage_unavailable') {
+          return sendJson(res, 503, { error: 'storage_unavailable' });
+        }
+        sendJson(res, 500, { error: 'internal' });
+      }
     });
     return;
   }
@@ -629,4 +881,6 @@ const server = http.createServer((req, res) => {
 ensureDataDir();
 server.listen(PORT, () => {
   console.log('Servidor de subscrições a correr em http://localhost:' + PORT);
+  console.log('Armazenamento: ' + STORAGE_BACKEND +
+    (USE_FIREBASE ? ' (Firebase Realtime Database)' : ' (ficheiros JSON em ./data)'));
 });
