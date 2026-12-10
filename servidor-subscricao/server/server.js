@@ -18,7 +18,6 @@ const SESSIONS_FILE = DATA_DIR + '/sessions.json';
 // Versão publicada da app (para as notificações de atualização in-app).
 const APP_VERSION_FILE = DATA_DIR + '/app-version.json';
 const ADMIN_DIR = __dirname + '/../admin'; // painel de admin (ficheiros estáticos)
-const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // sessões válidas por 7 dias
 
 // ---------------------------------------------------------------------------
 // Armazenamento
@@ -354,25 +353,22 @@ function verifyPassword(password, stored) {
 }
 
 // ---------------------------------------------------------------------------
-// Sessões persistentes (Firebase ou ficheiros JSON): token aleatório de
-// 32 bytes (hex), válido 7 dias. Antes eram só em memória — cada
-// reinício do servidor (plano gratuito) apagava todas as sessões e
-// obrigava toda a gente a iniciar sessão outra vez. Agora a sessão
-// sobrevive a reinícios e a app mantém o utilizador ligado.
+// Sessões persistentes (Firebase ou ficheiros JSON), SEM prazo de validade:
+// a sessão dura até o utilizador terminar sessão na app (ou até a conta
+// ser desativada / a palavra-passe mudar / a conta ser apagada). Antes
+// eram só em memória — cada reinício do servidor apagava todas as
+// sessões e obrigava toda a gente a iniciar sessão outra vez. Agora a
+// sessão sobrevive a reinícios e a app mantém o utilizador ligado.
+// (O prazo de 30 dias da subscrição continua a ser verificado à parte,
+// no registo do utilizador — não é o prazo da sessão.)
 // ---------------------------------------------------------------------------
 async function createSession(type, username, userId) {
   const token = crypto.randomBytes(32).toString('hex');
   const sessions = await loadSessions();
-  // Limpar sessões expiradas para a loja não crescer sem limite.
-  const now = Date.now();
-  for (const [t, s] of Object.entries(sessions)) {
-    if (!s || !s.expiresAt || now > s.expiresAt) delete sessions[t];
-  }
   sessions[token] = {
     type,
     username,
     userId: userId || null,
-    expiresAt: now + TOKEN_TTL_MS,
   };
   await saveSessions(sessions);
   return token;
@@ -386,12 +382,19 @@ async function getSession(req) {
   const sessions = await loadSessions();
   const s = sessions[token];
   if (!s) return null;
-  if (Date.now() > s.expiresAt) {
-    delete sessions[token];
-    await saveSessions(sessions).catch(() => {});
-    return null;
-  }
   return s;
+}
+
+async function revokeSession(req) {
+  const auth = req.headers['authorization'] || '';
+  const m = auth.match(/^Bearer\s+(.+)$/i);
+  if (!m) return false;
+  const token = m[1].trim();
+  const sessions = await loadSessions();
+  if (!sessions[token]) return false;
+  delete sessions[token];
+  await saveSessions(sessions);
+  return true;
 }
 
 async function revokeUserSessions(userId) {
@@ -874,6 +877,14 @@ async function handleApi(req, res, pathname) {
       expiresAt: user.expiresAt,
       daysLeft: daysLeft(user.expiresAt),
     });
+  }
+
+  // POST /api/logout — terminar sessão: apaga o token do servidor.
+  // A app chama-o quando o utilizador termina sessão (sem bloquear: se
+  // falhar, a sessão local já foi apagada na app e o token fica órfão).
+  if (req.method === 'POST' && pathname === '/api/logout') {
+    await revokeSession(req);
+    return sendJson(res, 200, { ok: true });
   }
 
   // GET /api/sources — fontes IPTV ativas para a app (só com sessão válida).
