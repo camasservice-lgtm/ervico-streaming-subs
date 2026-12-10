@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Painel de Administração — Subscrições</title>
+<style>
+  :root {
+    --bg: #0b0f1a;
+    --bg2: #111827;
+    --card: #1a2233;
+    --card2: #222d45;
+    --border: #2b3a55;
+    --text: #eef2f8;
+    --muted: #9aa8c0;
+    --accent: #7c3aed;
+    --accent2: #2563eb;
+    --accent-grad: linear-gradient(135deg, #7c3aed, #2563eb);
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    min-height: 100vh;
+    padding: 0 0 48px;
+  }
+  header {
+    background: var(--bg2);
+    border-bottom: 1px solid var(--border);
+    padding: 16px;
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  .header-inner { max-width: 860px; margin: 0 auto; display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 42px; height: 42px; border-radius: 12px; flex: 0 0 auto;
+    background: var(--accent-grad);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 22px; font-weight: 800;
+  }
+  header h1 { font-size: 18px; line-height: 1.2; }
+  header p { font-size: 12px; color: var(--muted); }
+  .spacer { flex: 1; }
+  main { max-width: 860px; margin: 0 auto; padding: 16px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+    margin-bottom: 16px;
+  }
+  h2 { font-size: 17px; margin-bottom: 14px; }
+  h3 { font-size: 15px; margin-bottom: 10px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+  label:first-child { margin-top: 0; }
+  input, select, textarea {
+    width: 100%;
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    color: var(--text);
+    font-size: 16px;
+    padding: 13px 14px;
+    outline: none;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(124,58,237,.35); }
+  textarea { resize: vertical; min-height: 64px; }
+  button {
+    font-family: inherit;
+    font-size: 16px;
+    font-weight: 600;
+    border: none;
+    border-radius: 10px;
+    padding: 13px 18px;
+    cursor: pointer;
+    color: #fff;
+    background: var(--accent-grad);
+    min-height: 48px;
+  }
+  button:active { opacity: .85; }
+  button:disabled { opacity: .5; cursor: default; }
+  .btn-block { width: 100%; margin-top: 16px; }
+  .btn-ghost {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text);
+    min-height: 42px;
+    padding: 9px 14px;
+    font-size: 14px;
+  }
+  .btn-danger { background: var(--red); }
+  .btn-warn { background: var(--amber); color: #1a1200; }
+  .btn-green { background: var(--green); color: #04150a; }
+  .btn-small {
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: 14px;
+    flex: 1 1 auto;
+  }
+  .link-btn {
+    background: none; border: none; color: #a78bfa;
+    font-size: 14px; padding: 8px 0; min-height: auto; cursor: pointer;
+    text-decoration: underline;
+  }
+  .error, .success {
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 14px;
+    margin-bottom: 14px;
+    display: none;
+  }
+  .error { background: rgba(239,68,68,.15); border: 1px solid var(--red); color: #fca5a5; }
+  .success { background: rgba(34,197,94,.15); border: 1px solid var(--green); color: #86efac; }
+  .error.show, .success.show { display: block; }
+  .hint { font-size: 13px; color: var(--muted); margin-top: 10px; line-height: 1.5; }
+  .center { text-align: center; }
+  .hidden { display: none !important; }
+
+  /* Dashboard */
+  .toolbar { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+  .toolbar-row { display: flex; gap: 10px; }
+  .toolbar-row input { flex: 1; }
+  .toolbar-row select { flex: 0 0 170px; }
+  .stats { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
+  .stat {
+    flex: 1 1 100px; background: var(--card); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 12px 14px; text-align: center;
+  }
+  .stat b { display: block; font-size: 22px; }
+  .stat span { font-size: 12px; color: var(--muted); }
+  .user-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    margin-bottom: 12px;
+  }
+  .user-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 8px; }
+  .user-head .uname { font-size: 17px; font-weight: 700; word-break: break-all; }
+  .badge {
+    flex: 0 0 auto; font-size: 12px; font-weight: 700;
+    padding: 4px 10px; border-radius: 999px; margin-left: auto; white-space: nowrap;
+  }
+  .badge-ativo { background: rgba(34,197,94,.18); color: #4ade80; }
+  .badge-expirado { background: rgba(239,68,68,.18); color: #f87171; }
+  .badge-desativado { background: rgba(148,163,184,.18); color: #cbd5e1; }
+  .badge-expirar { background: rgba(245,158,11,.18); color: #fbbf24; }
+  .user-meta { font-size: 14px; color: var(--muted); line-height: 1.7; }
+  .user-meta b { color: var(--text); font-weight: 600; }
+  .user-meta .warn { color: #fbbf24; font-weight: 700; }
+  .user-meta .bad { color: #f87171; font-weight: 700; }
+  .user-meta .ok { color: #4ade80; font-weight: 700; }
+  .notes { font-size: 13px; color: var(--muted); margin-top: 6px; font-style: italic; word-break: break-word; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .empty {
+    text-align: center; color: var(--muted); padding: 32px 16px;
+    background: var(--card); border: 1px dashed var(--border); border-radius: var(--radius);
+  }
+  .loading { text-align: center; color: var(--muted); padding: 24px; }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,.65);
+    display: none; align-items: flex-end; justify-content: center; z-index: 50;
+  }
+  .modal-backdrop.show { display: flex; }
+  .modal {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px 16px 0 0;
+    width: 100%; max-width: 480px; padding: 20px;
+  }
+  .modal p { color: var(--muted); font-size: 14px; line-height: 1.6; margin-bottom: 8px; }
+  .modal .actions { margin-top: 16px; }
+  @media (min-width: 560px) {
+    .modal-backdrop { align-items: center; padding: 16px; }
+    .modal { border-radius: 16px; }
+    .toolbar { flex-direction: row; }
+    .toolbar-row { flex: 1; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="header-inner">
+    <div class="logo">▶</div>
+    <div>
+      <h1>Serviço de Streaming</h1>
+      <p>Painel de Administração — Subscrições</p>
+    </div>
+    <div class="spacer"></div>
+    <button id="logoutBtn" class="btn-ghost hidden" type="button">Sair</button>
+  </div>
+</header>
+
+<main>
+  <!-- ============ LOGIN / SETUP ============ -->
+  <section id="authView">
+    <div class="card">
+      <div id="authError" class="error" role="alert"></div>
+      <div id="authSuccess" class="success" role="status"></div>
+
+      <!-- Login -->
+      <div id="loginBox">
+        <h2>Iniciar sessão</h2>
+        <form id="loginForm">
+          <label for="loginUser">Utilizador</label>
+          <input id="loginUser" type="text" autocomplete="username" placeholder="Nome de utilizador" required>
+          <label for="loginPass">Palavra-passe</label>
+          <input id="loginPass" type="password" autocomplete="current-password" placeholder="Palavra-passe" required>
+          <button class="btn-block" type="submit" id="loginBtn">Entrar</button>
+        </form>
+        <p class="center" style="margin-top:14px">
+          <button class="link-btn" type="button" id="showSetupBtn">Primeira utilização? Criar o administrador</button>
+        </p>
+      </div>
+
+      <!-- First-run setup -->
+      <div id="setupBox" class="hidden">
+        <h2>Criar o administrador</h2>
+        <p class="hint" style="margin-top:0;margin-bottom:6px">Isto só é feito uma vez, na primeira utilização do painel. Escolhe um nome de utilizador e uma palavra-passe para o administrador.</p>
+        <form id="setupForm">
+          <label for="setupUser">Utilizador do administrador</label>
+          <input id="setupUser" type="text" autocomplete="username" placeholder="Ex.: admin" required>
+          <label for="setupPass">Palavra-passe</label>
+          <input id="setupPass" type="password" autocomplete="new-password" placeholder="Mínimo 4 caracteres" required minlength="4">
+          <label for="setupPass2">Confirmar palavra-passe</label>
+          <input id="setupPass2" type="password" autocomplete="new-password" placeholder="Repete a palavra-passe" required minlength="4">
+          <button class="btn-block" type="submit" id="setupBtn">Criar administrador</button>
+        </form>
+        <p class="center" style="margin-top:14px">
+          <button class="link-btn" type="button" id="showLoginBtn">Já tenho conta — voltar ao início de sessão</button>
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ DASHBOARD ============ -->
+  <section id="dashView" class="hidden">
+    <div id="dashError" class="error" role="alert"></div>
+    <div id="dashSuccess" class="success" role="status"></div>
+
+    <div class="stats">
+      <div class="stat"><b id="statTotal">0</b><span>Total</span></div>
+      <div class="stat"><b id="statActive">0</b><span>Ativos</span></div>
+      <div class="stat"><b id="statExpiring">0</b><span>A expirar</span></div>
+      <div class="stat"><b id="statExpired">0</b><span>Expirados</span></div>
+    </div>
+
+    <div class="card">
+      <h2>Criar subscrição</h2>
+      <form id="createForm">
+        <label for="newUser">Nome de utilizador</label>
+        <input id="newUser" type="text" autocomplete="off" placeholder="Ex.: cliente1" required>
+        <label for="newPass">Palavra-passe</label>
+        <input id="newPass" type="password" autocomplete="new-password" placeholder="Mínimo 4 caracteres" required minlength="4">
+        <label for="newType">Tipo</label>
+        <select id="newType">
+          <option value="30">Subscrição 30 dias</option>
+          <option value="1">Teste 24 horas</option>
+        </select>
+        <label for="newNotes">Notas (opcional)</label>
+        <textarea id="newNotes" placeholder="Ex.: referência do pagamento M-Pesa / e-Mola"></textarea>
+        <button class="btn-block" type="submit" id="createBtn">Criar subscrição</button>
+      </form>
+    </div>
+
+    <div class="card" style="padding-bottom:12px">
+      <h2>Subscritores</h2>
+      <div class="toolbar">
+        <div class="toolbar-row">
+          <input id="searchInput" type="search" placeholder="Pesquisar por utilizador…" autocomplete="off">
+        </div>
+        <div class="toolbar-row">
+          <select id="statusFilter" aria-label="Filtrar por estado">
+            <option value="todos">Todos</option>
+            <option value="ativos">Ativos</option>
+            <option value="a-expirar">A expirar</option>
+            <option value="expirados">Expirados</option>
+            <option value="desativados">Desativados</option>
+          </select>
+          <button class="btn-ghost" type="button" id="refreshBtn">Atualizar</button>
+        </div>
+      </div>
+      <div id="listLoading" class="loading">A carregar subscritores…</div>
+      <div id="userList"></div>
+      <div id="emptyList" class="empty hidden">Nenhum subscritor encontrado.</div>
+    </div>
+  </section>
+</main>
+
+<!-- ============ MODAL (confirmar / nova senha) ============ -->
+<div id="modalBackdrop" class="modal-backdrop">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <h3 id="modalTitle"></h3>
+    <p id="modalText"></p>
+    <div id="modalPassWrap" class="hidden">
+      <label for="modalPass">Nova palavra-passe</label>
+      <input id="modalPass" type="password" autocomplete="new-password" placeholder="Mínimo 4 caracteres" minlength="4">
+    </div>
+    <div id="modalError" class="error"></div>
+    <div class="actions">
+      <button type="button" class="btn-ghost" id="modalCancel">Cancelar</button>
+      <button type="button" class="btn-danger" id="modalConfirm" style="flex:1">Confirmar</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+/* ---------- Estado ---------- */
+var TOKEN_KEY = "adminToken";
+var token = sessionStorage.getItem(TOKEN_KEY) || null;
+var users = [];
+var modalAction = null;
+
+/* ---------- Utilitários ---------- */
+function $(id) { return document.getElementById(id); }
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function fmtDate(iso) {
+  if (!iso) return "—";
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("pt-PT", { day: "2-digit", month: "2-digit", year: "numeric" });
+}
+
+function daysText(u) {
+  var d = u.daysLeft;
+  if (typeof d !== "number") {
+    if (u.expiresAt) {
+      d = Math.floor((new Date(u.expiresAt).getTime() - Date.now()) / 86400000);
+    } else { return "—"; }
+  }
+  if (d > 0) return d + (d === 1 ? " dia" : " dias");
+  if (d === 0) return "expira hoje";
+  return "expirado há " + Math.abs(d) + (Math.abs(d) === 1 ? " dia" : " dias");
+}
+
+function daysClass(u) {
+  var d = u.daysLeft;
+  if (typeof d !== "number") return "";
+  if (d < 0) return "bad";
+  if (d === 0) return "warn";
+  if (d <= 3) return "warn";
+  return "ok";
+}
+
+function statusLabel(u) {
+  var s = String(u.status || "").toLowerCase();
+  if (s === "desativado" || s === "disabled" || s === "inactive") return "Desativado";
+  if (s === "expirado" || s === "expired") return "Expirado";
+  if (u.daysLeft != null && u.daysLeft < 0) return "Expirado";
+  return "Ativo";
+}
+
+function statusBadgeClass(u) {
+  var label = statusLabel(u);
+  if (label === "Desativado") return "badge-desativado";
+  if (label === "Expirado") return "badge-expirado";
+  if (u.daysLeft != null && u.daysLeft <= 3) return "badge-expirar";
+  return "badge-ativo";
+}
+
+function isExpiring(u) {
+  return statusLabel(u) === "Ativo" && typeof u.daysLeft === "number" && u.daysLeft >= 0 && u.daysLeft <= 3;
+}
+
+function showMsg(el, text) {
+  el.textContent = text;
+  el.classList.add("show");
+}
+function hideMsg(el) {
+  el.textContent = "";
+  el.classList.remove("show");
+}
+function showAuthError(t) { hideMsg($("authSuccess")); showMsg($("authError"), t); }
+function showAuthSuccess(t) { hideMsg($("authError")); showMsg($("authSuccess"), t); }
+function showDashError(t) { hideMsg($("dashSuccess")); showMsg($("dashError"), t); }
+function showDashSuccess(t) { hideMsg($("dashError")); showMsg($("dashSuccess"), t); }
+
+/* ---------- API ---------- */
+function api(path, opts) {
+  opts = opts || {};
+  var headers = { "Content-Type": "application/json" };
+  var hadToken = !!token;
+  if (token) headers["Authorization"] = "Bearer " + token;
+  return fetch(path, {
+    method: opts.method || "GET",
+    headers: headers,
+    body: opts.body ? JSON.stringify(opts.body) : undefined
+  }).then(function (res) {
+    /* Um 401 só é "sessão expirada" numa chamada autenticada.
+       No login (sem token) um 401 significa apenas credenciais erradas. */
+    if (res.status === 401 && hadToken) { logout(true); throw new Error("unauthorized"); }
+    return res.json().catch(function () { return {}; }).then(function (data) {
+      if (!res.ok) {
+        var err = new Error(data && data.error ? data.error : "Erro " + res.status);
+        err.status = res.status;
+        err.data = data;
+        throw err;
+      }
+      return data;
+    });
+  });
+}
+
+/* ---------- Vistas ---------- */
+function showAuth() {
+  $("authView").classList.remove("hidden");
+  $("dashView").classList.add("hidden");
+  $("logoutBtn").classList.add("hidden");
+}
+function showDash() {
+  $("authView").classList.add("hidden");
+  $("dashView").classList.remove("hidden");
+  $("logoutBtn").classList.remove("hidden");
+}
+function logout(sessionExpired) {
+  token = null;
+  sessionStorage.removeItem(TOKEN_KEY);
+  users = [];
+  showAuth();
+  if (sessionExpired) showAuthError("A sessão expirou. Inicia sessão novamente.");
+}
+
+/* ---------- Login / Setup ---------- */
+function switchAuthBox(which) {
+  hideMsg($("authError")); hideMsg($("authSuccess"));
+  $("loginBox").classList.toggle("hidden", which !== "login");
+  $("setupBox").classList.toggle("hidden", which !== "setup");
+}
+
+$("showSetupBtn").addEventListener("click", function () { switchAuthBox("setup"); });
+$("showLoginBtn").addEventListener("click", function () { switchAuthBox("login"); });
+
+$("loginForm").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var username = $("loginUser").value.trim();
+  var password = $("loginPass").value;
+  if (!username || !password) { showAuthError("Preenche o utilizador e a palavra-passe."); return; }
+  var btn = $("loginBtn");
+  btn.disabled = true; btn.textContent = "A entrar…";
+  api("/api/admin/login", { method: "POST", body: { username: username, password: password } })
+    .then(function (data) {
+      if (!data || !data.token) throw new Error("invalid");
+      token = data.token;
+      sessionStorage.setItem(TOKEN_KEY, token);
+      $("loginPass").value = "";
+      showDash();
+      loadUsers();
+    })
+    .catch(function (err) {
+      if (err.message === "unauthorized") return; /* logout já tratou */
+      showAuthError(err.status === 401 || err.message === "invalid"
+        ? "Utilizador ou palavra-passe incorretos."
+        : "Não foi possível iniciar sessão. Tenta novamente.");
+    })
+    .finally(function () { btn.disabled = false; btn.textContent = "Entrar"; });
+});
+
+$("setupForm").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var username = $("setupUser").value.trim();
+  var password = $("setupPass").value;
+  var password2 = $("setupPass2").value;
+  if (!username) { showAuthError("Escolhe um nome de utilizador."); return; }
+  if (password.length < 4) { showAuthError("A palavra-passe tem de ter pelo menos 4 caracteres."); return; }
+  if (password !== password2) { showAuthError("As palavras-passe não coincidem."); return; }
+  var btn = $("setupBtn");
+  btn.disabled = true; btn.textContent = "A criar…";
+  api("/api/admin/setup", { method: "POST", body: { username: username, password: password } })
+    .then(function () {
+      switchAuthBox("login");
+      $("loginUser").value = username;
+      showAuthSuccess("Administrador criado. Agora inicia sessão.");
+    })
+    .catch(function (err) {
+      if (err.status === 403) {
+        switchAuthBox("login");
+        showAuthError("Já existe um administrador. Inicia sessão com a tua conta.");
+      } else {
+        showAuthError("Não foi possível criar o administrador. Tenta novamente.");
+      }
+    })
+    .finally(function () { btn.disabled = false; btn.textContent = "Criar administrador"; });
+});
+
+$("logoutBtn").addEventListener("click", function () {
+  logout(false);
+  showAuthSuccess("Sessão terminada.");
+});
+
+/* ---------- Lista de subscritores ---------- */
+function loadUsers() {
+  $("listLoading").classList.remove("hidden");
+  $("userList").innerHTML = "";
+  $("emptyList").classList.add("hidden");
+  return api("/api/admin/users")
+    .then(function (data) {
+      users = Array.isArray(data) ? data : [];
+      renderUsers();
+    })
+    .catch(function (err) {
+      if (err.message === "unauthorized") return;
+      $("listLoading").classList.add("hidden");
+      showDashError("Não foi possível carregar os subscritores. Tenta atualizar.");
+    });
+}
+
+function renderUsers() {
+  $("listLoading").classList.add("hidden");
+  var q = $("searchInput").value.trim().toLowerCase();
+  var filter = $("statusFilter").value;
+
+  var total = users.length;
+  var active = users.filter(function (u) { return statusLabel(u) === "Ativo"; }).length;
+  var expiring = users.filter(isExpiring).length;
+  var expired = users.filter(function (u) { return statusLabel(u) === "Expirado"; }).length;
+  $("statTotal").textContent = total;
+  $("statActive").textContent = active;
+  $("statExpiring").textContent = expiring;
+  $("statExpired").textContent = expired;
+
+  var list = users.slice().sort(function (a, b) {
+    var ta = a.expiresAt ? new Date(a.expiresAt).getTime() : Infinity;
+    var tb = b.expiresAt ? new Date(b.expiresAt).getTime() : Infinity;
+    return ta - tb;
+  });
+
+  if (q) list = list.filter(function (u) { return String(u.username || "").toLowerCase().indexOf(q) !== -1; });
+  if (filter === "ativos") list = list.filter(function (u) { return statusLabel(u) === "Ativo"; });
+  else if (filter === "a-expirar") list = list.filter(isExpiring);
+  else if (filter === "expirados") list = list.filter(function (u) { return statusLabel(u) === "Expirado"; });
+  else if (filter === "desativados") list = list.filter(function (u) { return statusLabel(u) === "Desativado"; });
+
+  var html = "";
+  list.forEach(function (u) {
+    var label = statusLabel(u);
+    var device = u.deviceId ? "1 aparelho" : "Sem aparelho";
+    html += '<div class="user-card" data-id="' + esc(u.id) + '">'
+      + '<div class="user-head"><span class="uname">' + esc(u.username) + '</span>'
+      + '<span class="badge ' + statusBadgeClass(u) + '">' + esc(label) + '</span></div>'
+      + '<div class="user-meta">'
+      + 'Estado: <b>' + esc(label) + '</b><br>'
+      + 'Dias restantes: <b class="' + daysClass(u) + '">' + esc(daysText(u)) + '</b><br>'
+      + 'Expira em: <b>' + esc(fmtDate(u.expiresAt)) + '</b><br>'
+      + 'Aparelho: <b>' + esc(device) + '</b><br>'
+      + 'Criado em: <b>' + esc(fmtDate(u.createdAt)) + '</b>'
+      + '</div>'
+      + (u.notes ? '<div class="notes">“' + esc(u.notes) + '”</div>' : "")
+      + '<div class="actions">'
+      + '<button type="button" class="btn-small btn-green" data-action="renew">Renovar +30 dias</button>'
+      + (label === "Desativado"
+          ? '<button type="button" class="btn-small" data-action="enable">Ativar</button>'
+          : '<button type="button" class="btn-small btn-warn" data-action="disable">Desativar</button>')
+      + '<button type="button" class="btn-small" data-action="password">Alterar senha</button>'
+      + '<button type="button" class="btn-small btn-danger" data-action="delete">Apagar</button>'
+      + '</div></div>';
+  });
+
+  $("userList").innerHTML = html;
+  $("emptyList").classList.toggle("hidden", list.length > 0);
+}
+
+$("searchInput").addEventListener("input", renderUsers);
+$("statusFilter").addEventListener("change", renderUsers);
+$("refreshBtn").addEventListener("click", function () { loadUsers(); });
+
+/* Ações por utilizador (delegação de eventos) */
+$("userList").addEventListener("click", function (e) {
+  var btn = e.target.closest("button[data-action]");
+  if (!btn) return;
+  var card = e.target.closest(".user-card");
+  if (!card) return;
+  var id = card.getAttribute("data-id");
+  var user = users.find(function (u) { return String(u.id) === id; });
+  if (!user) return;
+  var action = btn.getAttribute("data-action");
+
+  if (action === "renew") {
+    doAction(id, "POST", "/api/admin/users/" + encodeURIComponent(id) + "/renew", { days: 30 },
+      "Subscrição de " + user.username + " renovada por 30 dias.");
+  } else if (action === "disable") {
+    doAction(id, "POST", "/api/admin/users/" + encodeURIComponent(id) + "/disable", null,
+      user.username + " desativado.");
+  } else if (action === "enable") {
+    doAction(id, "POST", "/api/admin/users/" + encodeURIComponent(id) + "/enable", null,
+      user.username + " ativado.");
+  } else if (action === "password") {
+    openModal({
+      title: "Alterar senha — " + user.username,
+      text: "Escolhe uma nova palavra-passe para este subscritor.",
+      showPass: true,
+      confirmLabel: "Alterar senha",
+      onConfirm: function (newPass) {
+        if (!newPass || newPass.length < 4) return "A palavra-passe tem de ter pelo menos 4 caracteres.";
+        doAction(id, "POST", "/api/admin/users/" + encodeURIComponent(id) + "/password", { password: newPass },
+          "Senha de " + user.username + " alterada.");
+        return null;
+      }
+    });
+  } else if (action === "delete") {
+    openModal({
+      title: "Apagar " + user.username + "?",
+      text: "Esta ação é definitiva. O subscritor deixará de conseguir entrar na aplicação.",
+      showPass: false,
+      confirmLabel: "Apagar",
+      onConfirm: function () {
+        doAction(id, "DELETE", "/api/admin/users/" + encodeURIComponent(id), null,
+          user.username + " apagado.");
+        return null;
+      }
+    });
+  }
+});
+
+function doAction(id, method, path, body, successText) {
+  api(path, { method: method, body: body })
+    .then(function () {
+      showDashSuccess(successText);
+      return loadUsers();
+    })
+    .catch(function (err) {
+      if (err.message === "unauthorized") return;
+      showDashError("Não foi possível concluir a ação. Tenta novamente.");
+    });
+}
+
+/* ---------- Criar utilizador ---------- */
+$("createForm").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var username = $("newUser").value.trim();
+  var password = $("newPass").value;
+  var days = parseInt($("newType").value, 10);
+  var notes = $("newNotes").value.trim();
+
+  if (!username) { showDashError("O nome de utilizador não pode estar vazio."); return; }
+  if (password.length < 4) { showDashError("A palavra-passe tem de ter pelo menos 4 caracteres."); return; }
+  if (users.some(function (u) { return String(u.username).toLowerCase() === username.toLowerCase(); })) {
+    showDashError("Já existe um subscritor com o nome «" + username + "». Escolhe outro nome.");
+    return;
+  }
+
+  var btn = $("createBtn");
+  btn.disabled = true; btn.textContent = "A criar…";
+  api("/api/admin/users", { method: "POST", body: { username: username, password: password, days: days, notes: notes } })
+    .then(function () {
+      $("newUser").value = "";
+      $("newPass").value = "";
+      $("newNotes").value = "";
+      showDashSuccess("Subscrição de " + username + " criada (" + (days === 1 ? "teste 24 horas" : "30 dias") + ").");
+      return loadUsers();
+    })
+    .catch(function (err) {
+      if (err.message === "unauthorized") return;
+      showDashError(err.status === 409
+        ? "Já existe um subscritor com esse nome."
+        : "Não foi possível criar a subscrição. Tenta novamente.");
+    })
+    .finally(function () { btn.disabled = false; btn.textContent = "Criar subscrição"; });
+});
+
+/* ---------- Modal ---------- */
+function openModal(opts) {
+  modalAction = opts;
+  $("modalTitle").textContent = opts.title;
+  $("modalText").textContent = opts.text;
+  $("modalPassWrap").classList.toggle("hidden", !opts.showPass);
+  $("modalPass").value = "";
+  hideMsg($("modalError"));
+  var confirmBtn = $("modalConfirm");
+  confirmBtn.textContent = opts.confirmLabel || "Confirmar";
+  confirmBtn.className = opts.showPass ? "" : "btn-danger";
+  if (opts.showPass) confirmBtn.style.background = "";
+  $("modalBackdrop").classList.add("show");
+  if (opts.showPass) $("modalPass").focus();
+}
+function closeModal() {
+  $("modalBackdrop").classList.remove("show");
+  modalAction = null;
+}
+$("modalCancel").addEventListener("click", closeModal);
+$("modalBackdrop").addEventListener("click", function (e) {
+  if (e.target === $("modalBackdrop")) closeModal();
+});
+$("modalConfirm").addEventListener("click", function () {
+  if (!modalAction) return;
+  var value = $("modalPass").value;
+  var err = modalAction.onConfirm(value);
+  if (err) { showMsg($("modalError"), err); return; }
+  closeModal();
+});
+
+/* ---------- Arranque ---------- */
+if (token) { showDash(); loadUsers(); } else { showAuth(); }
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: servico-streaming-subs
+    env: node
+    plan: free
+    buildCommand: "echo 'sem build — zero dependências'"
+    startCommand: node server.js
+    envVars:
+      - key: PORT
+        value: 10000
