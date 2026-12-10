@@ -151,6 +151,8 @@
   .badge-expirado { background: rgba(239,68,68,.18); color: #f87171; }
   .badge-desativado { background: rgba(148,163,184,.18); color: #cbd5e1; }
   .badge-expirar { background: rgba(245,158,11,.18); color: #fbbf24; }
+  .badge-xtream { background: rgba(124,58,237,.18); color: #c4b5fd; }
+  .badge-m3u { background: rgba(37,99,235,.18); color: #93c5fd; }
   .user-meta { font-size: 14px; color: var(--muted); line-height: 1.7; }
   .user-meta b { color: var(--text); font-weight: 600; }
   .user-meta .warn { color: #fbbf24; font-weight: 700; }
@@ -269,6 +271,45 @@
       </form>
     </div>
 
+    <div class="card">
+      <h2>Fontes IPTV</h2>
+      <p class="hint" style="margin-top:0;margin-bottom:14px">As fontes aqui guardadas são enviadas apenas à app depois de o subscritor fazer login. A palavra-passe nunca é mostrada.</p>
+
+      <form id="sourceForm">
+        <h3 id="srcFormTitle">Adicionar fonte</h3>
+        <label for="srcName">Nome</label>
+        <input id="srcName" type="text" autocomplete="off" placeholder="Ex.: Fonte 1" required>
+        <label for="srcType">Tipo</label>
+        <select id="srcType">
+          <option value="xtream">Xtream (portal)</option>
+          <option value="m3u">M3U (lista)</option>
+        </select>
+        <div id="srcXtreamFields">
+          <label for="srcHost">Servidor (host)</label>
+          <input id="srcHost" type="text" autocomplete="off" placeholder="Ex.: exemplo.test">
+          <label for="srcPort">Porta</label>
+          <input id="srcPort" type="number" min="1" max="65535" placeholder="80">
+          <label for="srcUser">Utilizador</label>
+          <input id="srcUser" type="text" autocomplete="off" placeholder="Utilizador do portal">
+          <label for="srcPass">Palavra-passe</label>
+          <input id="srcPass" type="password" autocomplete="new-password" placeholder="Palavra-passe do portal">
+          <p id="srcPassHint" class="hint hidden">Deixa em branco para manter a palavra-passe atual.</p>
+        </div>
+        <div id="srcM3uFields" class="hidden">
+          <label for="srcUrl">Endereço da lista (URL)</label>
+          <input id="srcUrl" type="url" autocomplete="off" placeholder="https://exemplo.test/lista.m3u">
+        </div>
+        <button class="btn-block" type="submit" id="srcSubmitBtn">Guardar fonte</button>
+        <button class="btn-ghost btn-block hidden" type="button" id="srcCancelEdit" style="margin-top:10px">Cancelar edição</button>
+      </form>
+
+      <div style="margin-top:18px">
+        <div id="srcLoading" class="loading">A carregar fontes…</div>
+        <div id="sourceList"></div>
+        <div id="emptySources" class="empty hidden">Nenhuma fonte guardada. Adiciona a primeira fonte acima.</div>
+      </div>
+    </div>
+
     <div class="card" style="padding-bottom:12px">
       <h2>Subscritores</h2>
       <div class="toolbar">
@@ -317,6 +358,8 @@
 var TOKEN_KEY = "adminToken";
 var token = sessionStorage.getItem(TOKEN_KEY) || null;
 var users = [];
+var sources = [];
+var editingSourceId = null;
 var modalAction = null;
 
 /* ---------- Utilitários ---------- */
@@ -430,6 +473,8 @@ function logout(sessionExpired) {
   token = null;
   sessionStorage.removeItem(TOKEN_KEY);
   users = [];
+  sources = [];
+  resetSourceForm();
   showAuth();
   if (sessionExpired) showAuthError("A sessão expirou. Inicia sessão novamente.");
 }
@@ -459,6 +504,7 @@ $("loginForm").addEventListener("submit", function (e) {
       $("loginPass").value = "";
       showDash();
       loadUsers();
+      loadSources();
     })
     .catch(function (err) {
       if (err.message === "unauthorized") return; /* logout já tratou */
@@ -671,6 +717,205 @@ $("createForm").addEventListener("submit", function (e) {
     .finally(function () { btn.disabled = false; btn.textContent = "Criar subscrição"; });
 });
 
+/* ---------- Fontes IPTV ---------- */
+function sourceErrorText(err) {
+  var map = {
+    name_required: "O nome da fonte é obrigatório.",
+    invalid_type: "O tipo da fonte tem de ser Xtream ou M3U.",
+    host_required: "O servidor (host) é obrigatório para fontes Xtream.",
+    invalid_port: "A porta tem de ser um número entre 1 e 65535.",
+    username_required: "O utilizador é obrigatório para fontes Xtream.",
+    password_required: "A palavra-passe é obrigatória para fontes Xtream.",
+    url_required: "O endereço da lista (URL) é obrigatório para fontes M3U.",
+    not_found: "Fonte não encontrada. Atualiza a lista."
+  };
+  if (err && err.data && err.data.error && map[err.data.error]) return map[err.data.error];
+  if (err && map[err.message]) return map[err.message];
+  return "Não foi possível concluir a ação. Tenta novamente.";
+}
+
+function toggleSourceFields() {
+  var isXtream = $("srcType").value === "xtream";
+  $("srcXtreamFields").classList.toggle("hidden", !isXtream);
+  $("srcM3uFields").classList.toggle("hidden", isXtream);
+}
+
+function resetSourceForm() {
+  editingSourceId = null;
+  $("sourceForm").reset();
+  $("srcFormTitle").textContent = "Adicionar fonte";
+  $("srcSubmitBtn").textContent = "Guardar fonte";
+  $("srcCancelEdit").classList.add("hidden");
+  $("srcPassHint").classList.add("hidden");
+  toggleSourceFields();
+}
+
+function loadSources() {
+  $("srcLoading").classList.remove("hidden");
+  $("sourceList").innerHTML = "";
+  $("emptySources").classList.add("hidden");
+  return api("/api/admin/sources")
+    .then(function (data) {
+      sources = Array.isArray(data) ? data : [];
+      renderSources();
+    })
+    .catch(function (err) {
+      if (err.message === "unauthorized") return;
+      $("srcLoading").classList.add("hidden");
+      showDashError("Não foi possível carregar as fontes. Tenta atualizar.");
+    });
+}
+
+function renderSources() {
+  $("srcLoading").classList.add("hidden");
+  var html = "";
+  sources.forEach(function (s) {
+    var isXtream = s.type === "xtream";
+    var origin = isXtream
+      ? esc(s.host || "") + (s.port ? ":" + esc(s.port) : "")
+      : esc(s.url || "");
+    var passText = s.hasPassword
+      ? '<b class="ok">Senha guardada</b>'
+      : '<b>Sem senha</b>';
+    html += '<div class="user-card" data-id="' + esc(s.id) + '">'
+      + '<div class="user-head"><span class="uname">' + esc(s.name) + '</span>'
+      + '<span class="badge ' + (isXtream ? "badge-xtream" : "badge-m3u") + '">'
+      + (isXtream ? "Xtream" : "M3U") + "</span>"
+      + '<span class="badge ' + (s.enabled !== false ? "badge-ativo" : "badge-desativado") + '">'
+      + (s.enabled !== false ? "Ativa" : "Desativada") + "</span></div>"
+      + '<div class="user-meta">'
+      + (isXtream ? "Servidor: <b>" + origin + "</b><br>" : "Lista: <b>" + origin + "</b><br>")
+      + (isXtream ? "Utilizador: <b>" + esc(s.username || "") + "</b><br>" : "")
+      + "Palavra-passe: " + passText
+      + "</div>"
+      + '<div class="actions">'
+      + '<button type="button" class="btn-small" data-action="edit">Editar</button>'
+      + (s.enabled !== false
+          ? '<button type="button" class="btn-small btn-warn" data-action="disable">Desativar</button>'
+          : '<button type="button" class="btn-small btn-green" data-action="enable">Ativar</button>')
+      + '<button type="button" class="btn-small btn-danger" data-action="delete">Apagar</button>'
+      + "</div></div>";
+  });
+  $("sourceList").innerHTML = html;
+  $("emptySources").classList.toggle("hidden", sources.length > 0);
+}
+
+$("srcType").addEventListener("change", toggleSourceFields);
+
+$("srcCancelEdit").addEventListener("click", function () {
+  resetSourceForm();
+});
+
+$("sourceForm").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var type = $("srcType").value;
+  var body = {
+    name: $("srcName").value.trim(),
+    type: type
+  };
+  if (type === "xtream") {
+    body.host = $("srcHost").value.trim();
+    var portVal = $("srcPort").value.trim();
+    if (portVal) body.port = parseInt(portVal, 10);
+    body.username = $("srcUser").value.trim();
+    var pass = $("srcPass").value;
+    // Em edição, palavra-passe vazia mantém a palavra-passe guardada.
+    if (pass || !editingSourceId) body.password = pass;
+  } else {
+    body.url = $("srcUrl").value.trim();
+  }
+
+  if (!body.name) { showDashError("O nome da fonte é obrigatório."); return; }
+  if (type === "xtream" && !body.host) { showDashError("O servidor (host) é obrigatório para fontes Xtream."); return; }
+  if (type === "xtream" && !body.username) { showDashError("O utilizador é obrigatório para fontes Xtream."); return; }
+  if (type === "xtream" && !editingSourceId && !body.password) { showDashError("A palavra-passe é obrigatória para fontes Xtream."); return; }
+  if (type === "m3u" && !body.url) { showDashError("O endereço da lista (URL) é obrigatório para fontes M3U."); return; }
+
+  var btn = $("srcSubmitBtn");
+  btn.disabled = true;
+  btn.textContent = editingSourceId ? "A guardar…" : "A criar…";
+  var isEdit = !!editingSourceId;
+  var path = isEdit
+    ? "/api/admin/sources/" + encodeURIComponent(editingSourceId)
+    : "/api/admin/sources";
+  api(path, { method: "POST", body: body })
+    .then(function () {
+      var name = body.name;
+      resetSourceForm();
+      showDashSuccess(isEdit ? "Fonte «" + name + "» atualizada." : "Fonte «" + name + "» guardada.");
+      return loadSources();
+    })
+    .catch(function (err) {
+      if (err.message === "unauthorized") return;
+      showDashError(sourceErrorText(err));
+    })
+    .finally(function () {
+      btn.disabled = false;
+      btn.textContent = editingSourceId ? "Guardar alterações" : "Guardar fonte";
+    });
+});
+
+/* Ações por fonte (delegação de eventos) */
+$("sourceList").addEventListener("click", function (e) {
+  var btn = e.target.closest("button[data-action]");
+  if (!btn) return;
+  var card = e.target.closest(".user-card");
+  if (!card) return;
+  var id = card.getAttribute("data-id");
+  var src = sources.find(function (s) { return String(s.id) === id; });
+  if (!src) return;
+  var action = btn.getAttribute("data-action");
+
+  if (action === "edit") {
+    editingSourceId = src.id;
+    $("srcFormTitle").textContent = "Editar fonte — " + src.name;
+    $("srcName").value = src.name || "";
+    $("srcType").value = src.type === "m3u" ? "m3u" : "xtream";
+    toggleSourceFields();
+    $("srcHost").value = src.host || "";
+    $("srcPort").value = src.port != null ? src.port : "";
+    $("srcUser").value = src.username || "";
+    $("srcPass").value = "";
+    $("srcPassHint").classList.remove("hidden");
+    $("srcUrl").value = src.url || "";
+    $("srcSubmitBtn").textContent = "Guardar alterações";
+    $("srcCancelEdit").classList.remove("hidden");
+    $("sourceForm").scrollIntoView({ behavior: "smooth", block: "start" });
+  } else if (action === "enable" || action === "disable") {
+    api("/api/admin/sources/" + encodeURIComponent(id) + "/" + action, { method: "POST" })
+      .then(function () {
+        showDashSuccess(action === "enable"
+          ? "Fonte «" + src.name + "» ativada."
+          : "Fonte «" + src.name + "» desativada.");
+        return loadSources();
+      })
+      .catch(function (err) {
+        if (err.message === "unauthorized") return;
+        showDashError(sourceErrorText(err));
+      });
+  } else if (action === "delete") {
+    openModal({
+      title: "Apagar a fonte «" + src.name + "»?",
+      text: "A fonte deixará de ser enviada à app. Esta ação é definitiva.",
+      showPass: false,
+      confirmLabel: "Apagar",
+      onConfirm: function () {
+        api("/api/admin/sources/" + encodeURIComponent(id), { method: "DELETE" })
+          .then(function () {
+            if (editingSourceId === id) resetSourceForm();
+            showDashSuccess("Fonte «" + src.name + "» apagada.");
+            return loadSources();
+          })
+          .catch(function (err) {
+            if (err.message === "unauthorized") return;
+            showDashError(sourceErrorText(err));
+          });
+        return null;
+      }
+    });
+  }
+});
+
 /* ---------- Modal ---------- */
 function openModal(opts) {
   modalAction = opts;
@@ -703,7 +948,7 @@ $("modalConfirm").addEventListener("click", function () {
 });
 
 /* ---------- Arranque ---------- */
-if (token) { showDash(); loadUsers(); } else { showAuth(); }
+if (token) { showDash(); loadUsers(); loadSources(); } else { showAuth(); }
 </script>
 </body>
 </html>
