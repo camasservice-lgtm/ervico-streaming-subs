@@ -47,7 +47,13 @@ const FB_DB_URL = (process.env.FIREBASE_DB_URL || '').trim().replace(/\/+$/, '')
 const FB_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || '').trim();
 const FB_CLIENT_EMAIL = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
 // A chave privada chega normalmente com as quebras de linha escapadas (\n).
-const FB_PRIVATE_KEY = (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n');
+// Normaliza: remove \r (fim de linha Windows), converte \n literais em
+// quebras reais e remove espaços em branco no início/fim — qualquer um
+// destes faria a assinatura JWT falhar.
+const FB_PRIVATE_KEY = (process.env.FIREBASE_PRIVATE_KEY || '')
+  .replace(/\r/g, '')
+  .replace(/\\n/g, '\n')
+  .trim();
 // URL do endpoint de token OAuth2 (só para testes locais, com um stub).
 const FB_TOKEN_URL = (process.env.FIREBASE_TOKEN_URL || 'https://oauth2.googleapis.com/token').trim();
 const USE_FIREBASE = Boolean(FB_DB_URL && FB_PROJECT_ID && FB_CLIENT_EMAIL && FB_PRIVATE_KEY);
@@ -109,6 +115,7 @@ async function firebaseAccessToken() {
   try {
     signature = crypto.sign('sha256', Buffer.from(signingInput, 'utf8'), FB_PRIVATE_KEY);
   } catch (e) {
+    console.error('Falha ao assinar JWT Firebase: ' + (e && e.message ? e.message : e));
     throw storageError('firebase_auth_failed');
   }
   const assertion = signingInput + '.' + base64url(signature);
@@ -127,7 +134,12 @@ async function firebaseAccessToken() {
   }
   let data = {};
   try { data = await res.json(); } catch (e) { /* corpo inválido */ }
-  if (!res.ok || !data || !data.access_token) throw storageError('firebase_auth_failed');
+  if (!res.ok || !data || !data.access_token) {
+    console.error('Falha ao obter token Firebase: HTTP ' + res.status + ' ' +
+      (data && data.error ? data.error : '') + ' ' +
+      (data && data.error_description ? data.error_description : ''));
+    throw storageError('firebase_auth_failed');
+  }
   fbAccessToken = data.access_token;
   const ttl = Number(data.expires_in) || 3600;
   fbAccessTokenExpiresAt = Date.now() + ttl * 1000;
@@ -883,4 +895,13 @@ server.listen(PORT, () => {
   console.log('Servidor de subscrições a correr em http://localhost:' + PORT);
   console.log('Armazenamento: ' + STORAGE_BACKEND +
     (USE_FIREBASE ? ' (Firebase Realtime Database)' : ' (ficheiros JSON em ./data)'));
+  if (USE_FIREBASE) {
+    // Diagnóstico sem segredos: só a impressão digital (hash) da chave,
+    // o comprimento e a forma — nunca o conteúdo da chave.
+    const fp = crypto.createHash('sha256').update(FB_PRIVATE_KEY, 'utf8').digest('hex').slice(0, 16);
+    console.log('Chave Firebase: comprimento=' + FB_PRIVATE_KEY.length +
+      ' impressao=' + fp +
+      ' formato_pem=' + (/^-----BEGIN PRIVATE KEY-----\n/.test(FB_PRIVATE_KEY) &&
+        /-----END PRIVATE KEY-----\n?$/.test(FB_PRIVATE_KEY)));
+  }
 });
