@@ -364,16 +364,57 @@ function verifyPassword(password, stored) {
 // (O prazo de 30 dias da subscrição continua a ser verificado à parte,
 // no registo do utilizador — não é o prazo da sessão.)
 // ---------------------------------------------------------------------------
-async function createSession(type, username, userId) {
+async function createSession(type, username, userId, deviceId) {
   const token = crypto.randomBytes(32).toString('hex');
   const sessions = await loadSessions();
   sessions[token] = {
     type,
     username,
     userId: userId || null,
+    // Aparelho ligado à sessão (v4.0): o deviceId fica guardado na
+    // sessão e é verificado em cada pedido de subscritor, para um
+    // token copiado não servir noutro aparelho.
+    deviceId: deviceId || null,
   };
   await saveSessions(sessions);
   return token;
+}
+
+// Aparelho apresentado no pedido: ?deviceId= ou cabeçalho x-device-id.
+// A app v4.0 envia-o em cada pedido com sessão de subscritor.
+function requestDeviceId(req) {
+  const fromHeader = req.headers && req.headers['x-device-id'];
+  if (typeof fromHeader === 'string' && fromHeader.trim()) return fromHeader.trim();
+  try {
+    const q = new URL(req.url, 'http://localhost').searchParams.get('deviceId');
+    if (q && q.trim()) return q.trim();
+  } catch (e) { /* sem query */ }
+  return null;
+}
+
+// Verifica o aparelho da sessão de subscritor em cada pedido.
+// Devolve null se está tudo bem, ou 'device_mismatch' se rejeitar.
+// Sessões antigas sem deviceId ligam-se ao aparelho do primeiro
+// pedido que o apresenta (e passam a impô-lo daí em diante).
+async function checkSessionDevice(req, session, user) {
+  if (!session || session.type !== 'user') return 'device_mismatch';
+  const presented = requestDeviceId(req);
+  const bound = session.deviceId || (user && user.deviceId) || null;
+  if (bound) {
+    if (!presented || presented !== bound) return 'device_mismatch';
+    return null;
+  }
+  if (!presented) return 'device_mismatch';
+  const m = (req.headers['authorization'] || '').match(/^Bearer\s+(.+)$/i);
+  const token = m ? m[1].trim() : null;
+  if (!token) return 'device_mismatch';
+  const sessions = await loadSessions();
+  if (sessions[token]) {
+    sessions[token].deviceId = presented;
+    await saveSessions(sessions);
+    session.deviceId = presented;
+  }
+  return null;
 }
 
 async function getSession(req) {
@@ -423,9 +464,16 @@ const LOGIN_MAX_ATTEMPTS = 5;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_BLOCK_MS = 15 * 60 * 1000;
 const loginAttempts = new Map(); // chave -> {count, firstAt, blockedUntil}
+// O IP do cliente é o ÚLTIMO valor de X-Forwarded-For: o Render
+// acrescenta o IP real no fim da lista; os valores anteriores são
+// escritos por quem faz o pedido e podem ser falsificados. Sem o
+// cabeçalho, usa o endereço do socket.
 function clientIp(req) {
   const fwd = req.headers && req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd) return fwd.split(',')[0].trim();
+  if (typeof fwd === 'string' && fwd) {
+    const parts = fwd.split(',').map((p) => p.trim()).filter(Boolean);
+    if (parts.length) return parts[parts.length - 1];
+  }
   return (req.socket && req.socket.remoteAddress) || 'unknown';
 }
 function loginBlocked(key) {
@@ -490,7 +538,7 @@ function sendJson(res, status, obj) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Id',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   });
   res.end(body);
@@ -583,7 +631,7 @@ async function handleApi(req, res, pathname) {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Id',
       'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     });
     return res.end();
@@ -951,7 +999,7 @@ async function handleApi(req, res, pathname) {
     }
     loginSucceeded(rl.ipKey);
     loginSucceeded(rl.userKey);
-    const token = await createSession('user', user.username, user.id);
+    const token = await createSession('user', user.username, user.id, user.deviceId);
     return sendJson(res, 200, {
       token,
       username: user.username,
@@ -969,6 +1017,10 @@ async function handleApi(req, res, pathname) {
     if (new Date(user.expiresAt).getTime() <= Date.now()) {
       return sendJson(res, 401, { error: 'expired' });
     }
+    // Aparelho verificado em cada pedido: um token copiado não serve
+    // noutro aparelho nem sem aparelho.
+    const devErr = await checkSessionDevice(req, s, user);
+    if (devErr) return sendJson(res, 403, { error: devErr });
     return sendJson(res, 200, {
       username: user.username,
       expiresAt: user.expiresAt,
@@ -1001,6 +1053,10 @@ async function handleApi(req, res, pathname) {
     if (new Date(user.expiresAt).getTime() <= Date.now()) {
       return sendJson(res, 401, { error: 'expired' });
     }
+    // Aparelho verificado em cada pedido: as fontes só saem para o
+    // aparelho ligado à sessão.
+    const devErr = await checkSessionDevice(req, s, user);
+    if (devErr) return sendJson(res, 403, { error: devErr });
     const enabled = (await loadSources()).filter((src) => src.enabled !== false);
     const restricted = Array.isArray(user.sourceIds);
     const list = restricted
